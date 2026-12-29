@@ -5596,7 +5596,7 @@ async fn try_recover_muse_reply_from_history(
   recovered_any
 }
 
-async fn finalize_muse_reply_media(
+async fn resolve_muse_reply_markup(
   conn: &mut MuseNoiseConn,
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -5632,6 +5632,15 @@ async fn finalize_muse_reply_media(
       state.media.push(item);
     }
   }
+}
+
+async fn finalize_muse_reply_media(
+  conn: &mut MuseNoiseConn,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  state: &mut MuseStreamState,
+) {
+  resolve_muse_reply_markup(conn, proxy_url, cookie_header, state).await;
   let use_full_turn_window = !state.sent_node_id.trim().is_empty()
     && (muse_effective_expected_media_kind(state).is_some()
       || muse_text_promises_async_media(&state.reply_text));
@@ -9560,7 +9569,53 @@ async fn send_on_connected_muse(
   }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn matching_history_turn<'a>(entries: &[&'a Value], hint: Option<&str>, strict: bool) -> Option<Vec<&'a Value>> {
+  let prefix: String = hint.unwrap_or("").chars().take(48).collect();
+  let marker = if strict {
+    let (head, _) = prefix.split_once(']')?;
+    let id = head.strip_prefix("[TF:")?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    format!("{head}]")
+  } else { prefix };
+  let mut latest = None;
+  let mut matched = None;
+  for (i, entry) in entries.iter().enumerate().rev() {
+    if history_entry_role(entry) != "user" { continue; }
+    latest.get_or_insert(i);
+    if !strict { break; }
+    let payload = entry.get("payload").unwrap_or(entry);
+    if !marker.is_empty() && ["content", "text", "display_text"].iter().any(|&key| {
+      [payload.get(key), entry.get(key)].into_iter().flatten().filter_map(extract_muse_value_text)
+        .any(|s| s.contains(&marker))
+    }) {
+      matched = Some(i);
+      break;
+    }
+  }
+  let start = if strict { matched? + 1 } else { latest.map_or(0, |i| i + 1) };
+  Some(entries[start..].iter().copied()
+    .take_while(|e| !strict || history_entry_role(e) != "user")
+    .filter(|e| history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation")
+    .collect())
+}
+
+#[test]
+fn toonflow_history_binds_exact_attempt_and_stops_before_the_next_request() {
+  let first = "[TF:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] same prompt";
+  let second = "[TF:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb] same prompt";
+  let records = [
+    serde_json::json!({"event":"message.user","payload":{"content":[{"type":"text","text":first}]}}),
+    serde_json::json!({"role":"assistant","text":"quota exhausted"}),
+    serde_json::json!({"role":"user","content":second}),
+    serde_json::json!({"role":"assistant","text":"video"}),
+  ];
+  let entries: Vec<_> = records.iter().collect();
+  assert_eq!(matching_history_turn(&entries, Some(first), true).unwrap(), vec![&records[1]]);
+  assert_eq!(matching_history_turn(&entries, Some(second), true).unwrap(), vec![&records[3]]);
+  assert!(matching_history_turn(&entries[2..], Some(first), true).is_none());
+  assert!(matching_history_turn(&entries, None, true).is_none());
+}
+
 pub async fn fetch_latest_muse_history_reply(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -9600,50 +9655,8 @@ pub async fn fetch_latest_muse_history_reply(
 
   let all_entries = muse_history_entries_sorted(&hist_val);
   let clean_hint = prompt_hint.map(str::trim).filter(|s| !s.is_empty());
-  let hint_prefix: String = clean_hint
-    .map(|h| h.chars().take(if strict_turn { 37 } else { 48 }).collect())
-    .unwrap_or_default();
-
-  let mut chosen_user_idx: Option<usize> = None;
-  if !hint_prefix.is_empty() {
-    for (idx, entry) in all_entries.iter().enumerate().rev() {
-      if history_entry_role(entry) == "user" {
-        let user_txt = extract_muse_reply_text_from_entries(&[*entry]);
-        if user_txt.contains(&hint_prefix) || (!strict_turn && hint_prefix.contains(user_txt.trim())) {
-          chosen_user_idx = Some(idx);
-          break;
-        }
-      }
-    }
-  }
-  if strict_turn && chosen_user_idx.is_none() {
+  let Some(turn_entries) = matching_history_turn(&all_entries, clean_hint, strict_turn) else {
     return ProtocolOutcome::FallbackWebView("尚未找到本次 Toonflow 请求".into());
-  }
-  if chosen_user_idx.is_none() {
-    chosen_user_idx = all_entries
-      .iter()
-      .enumerate()
-      .rev()
-      .find(|(_, e)| history_entry_role(e) == "user")
-      .map(|(i, _)| i);
-  }
-
-  let turn_entries: Vec<&Value> = match chosen_user_idx {
-    Some(ui) => all_entries[ui + 1..]
-      .iter()
-      .copied()
-      .take_while(|e| !strict_turn || history_entry_role(e) != "user")
-      .filter(|e| {
-        history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation"
-      })
-      .collect(),
-    None => all_entries
-      .iter()
-      .copied()
-      .filter(|e| {
-        history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation"
-      })
-      .collect(),
   };
 
   let now = Instant::now();
@@ -9693,7 +9706,12 @@ pub async fn fetch_latest_muse_history_reply(
   if !cands.is_empty() {
     resolve_muse_media_candidates(&mut conn, proxy_url, cookie_header, cands, &mut state).await;
   }
-  finalize_muse_reply_media(&mut conn, proxy_url, cookie_header, &mut state).await;
+  if strict_turn {
+    // Never run the unscoped "latest history" fallback for an older task.
+    resolve_muse_reply_markup(&mut conn, proxy_url, cookie_header, &mut state).await;
+  } else {
+    finalize_muse_reply_media(&mut conn, proxy_url, cookie_header, &mut state).await;
+  }
 
   ProtocolOutcome::Ok(ProtocolReply {
     text: state.reply_text,

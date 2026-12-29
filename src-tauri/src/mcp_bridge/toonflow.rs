@@ -269,6 +269,7 @@ impl Adapter {
       }
       if let Some(id) = path.strip_prefix(route).and_then(|s| s.strip_prefix('/')).filter(|_| method == "GET") {
         let value = self.jobs.lock().await.get(id)
+          .filter(|_| !id.contains(':'))
           .filter(|j| j.kind == kind && (j.active() || now_epoch_ms().saturating_sub(j.started) < KEEP_MS))
           .map(|j| j.response(id));
         if let Some(value) = value { return respond(&mut stream, "200 OK", value).await; }
@@ -285,12 +286,31 @@ async fn respond(stream: &mut TcpStream, status: &str, value: Value) -> Result<(
 use scheduler::Failure;
 
 fn failure_for(kind: &str, text: &str) -> Option<Failure> {
-  if kind == "video" && crate::protocol_muse::classify_muse_video_limit(text).is_some() {
-    return Some(Failure::Limit(text.into()));
+  use regex::Regex;
+  use std::sync::LazyLock;
+  static QUOTA: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+    r"(?i)滚动\s*24\s*小时[^。！？!?\n]{0,40}(耗尽|用完|用尽|上限|已满|不足|限额|同一额度周期|没法|无法|不能|没能|恢复后)|",
+    r"(通道|额度|配额|限额|积分)[^。！？!?\n]{0,24}(耗尽|用完|用尽|达到?上限|已满|不足)|",
+    r"额度恢复后(再|自动)?(生成|交付|重试|处理)|返回了?限额|仍在(耗尽|同一额度)周期|(没有|不再)重复探额度|",
+    r"(今日|今天|24\s*小时|每日|每天)[^。！？!?\n]{0,18}(额度|配额|次数|限额)[^。！？!?\n]{0,14}(耗尽|用完|上限|已满|不足)|",
+    r"((rolling\s*24[\s-]*h(our)?|daily|24[\s-]*h(our)?)\s*(video\s*)?(quota|limit|allowance|credits?)|quota)",
+    r"\s*(is\s*)?(exhausted|reached|used\s*up|exceeded|depleted)|out\s*of\s*(credits?|quota)|\blimit\s*reached\b"
+  )).unwrap());
+  static BUSY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+    r"(?i)\b50[234]\b|过载|超载|繁忙|拥挤|(服务|接口|后端|那边)[^。！？!?\n]{0,12}(不可用|无法使用|出错|返回了?(错误|不可用))|",
+    r"暂时?不可用|\boverload(ed)?\b|temporarily unavailable|media_service_busy|\b(service|server|backend)\b[^.\n]{0,40}\b(unavailable|down|busy|error)\b"
+  )).unwrap());
+  let clean: String = text.chars().take(2000).collect();
+  let low = clean.to_ascii_lowercase();
+  if ["违规", "违反政策", "不允许生成", "违反安全", "content policy", "not allowed", "safety policy"]
+    .iter().any(|s| low.contains(*s)) {
+    return Some(Failure::Stop("Muse 未接受本次内容，请查看叠号回复并修改提示词"));
   }
-  let low = text.to_ascii_lowercase();
-  if ["http 503", "service unavailable", "service overloaded", "media_service_busy",
-      "视频服务过载", "媒体服务过载", "视频服务繁忙", "服务器过载"].iter().any(|s| low.contains(*s)) {
+  if crate::protocol_muse::classify_muse_video_limit(&clean).is_some() || QUOTA.is_match(&clean) {
+    return if kind == "video" { Some(Failure::Limit(clean)) } else { Some(Failure::ImageLimit) };
+  }
+  if BUSY.is_match(&clean) && !["国家", "地区", "country", "region", "政策", "policy", "安全", "safety",
+      "额度", "积分", "credit", "quota", "上限"].iter().any(|s| low.contains(*s)) {
     return Some(Failure::Busy);
   }
   if ["等待生成超时", "视频生成超时", "generation timed out", "generation_timeout"].iter().any(|s| low.contains(*s)) {

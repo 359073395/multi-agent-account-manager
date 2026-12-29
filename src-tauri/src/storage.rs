@@ -781,6 +781,7 @@ fn default_muse_video_max_switches() -> u8 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToonflowSettings {
+  pub hedge: bool,
   pub concurrency: u8,
   pub queue_seconds: u32,
   pub quota_switches: u8,
@@ -790,7 +791,7 @@ pub struct ToonflowSettings {
 
 impl Default for ToonflowSettings {
   fn default() -> Self {
-    Self { concurrency: 2, queue_seconds: 3600, quota_switches: 4, image_only: vec![], excluded: vec![] }
+    Self { concurrency: 2, queue_seconds: 3600, quota_switches: 4, image_only: vec![], excluded: vec![], hedge: false }
   }
 }
 

@@ -7,7 +7,9 @@ const taskId = "tf_" + "a".repeat(32);
 const ticket = "/v1/media/" + "e".repeat(32);
 const apiKey = "tf_" + "b".repeat(64);
 const requests = [];
-let saved, fail = false, disconnected = false;
+let saved, fail = false, disconnected = false, queuePolls = 0;
+const realNow = Date.now;
+let simulatedWait = 0;
 const server = createServer(async (req, res) => {
   const reply = obj => {
     res.setHeader("Content-Type", "application/json");
@@ -37,6 +39,11 @@ const server = createServer(async (req, res) => {
   assert.equal(req.url, base + "/" + taskId);
   if (disconnected) return req.socket.destroy();
   if (fail) return reply({id:taskId, status:"failed", error:"任务失败"});
+  if (queuePolls > 0) {
+    queuePolls--;
+    simulatedWait += 30 * 60 * 1000;
+    return reply({id:taskId, status:"queued", attempts:1});
+  }
   reply({id:taskId, status:"completed", url:ticket, mime_type:video ? "video/mp4" : "image/png"});
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -55,7 +62,13 @@ try {
   await assert.rejects(provider.generateVideo.call(ctx,mixed));
   assert.deepEqual(saved,{kind:"video",taskId});
   disconnected=false;
+  // Simulate waiting half an hour for a replacement account. Polling must
+  // not time out, post a duplicate or change the saved task ID.
+  Date.now = () => realNow() + simulatedWait;
+  queuePolls=1;
   const [video] = await provider.resumeTask.call(ctx,saved);
+  Date.now = realNow;
+  assert.equal(queuePolls,0);
   assert.equal(video.url,baseUrl+ticket);
   assert.equal(await (await fetch(video.url)).text(),"asset");
   assert.equal(requests[1].video_mode,"extend");
@@ -67,8 +80,9 @@ try {
   await assert.rejects(provider.generateVideo.call(ctx,{...mixed,images:Array(7).fill(still)}), /6 个/);
   await assert.rejects(provider.resumeTask.call({...ctx,config:{baseUrl:"https://example.org",apiKey}},saved),/本机/);
   assert.equal(requests.length,2);
-  console.log("PASS: image, mixed references, interrupted poll, resume without resubmission, download, errors, limits, loopback");
+  console.log("PASS: image, mixed references, interrupted poll, 30 min queue, resume without resubmission, download, errors, limits, loopback");
 } finally {
+  Date.now = realNow;
   server.closeAllConnections?.();
   server.close();
 }

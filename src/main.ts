@@ -14230,6 +14230,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <label class="modal-desc">最多排队（秒）<input class="modal-input" id="tf-queueSeconds" type="number" min="0" max="86400" value="${cfg.queueSeconds}" /></label>
               <label class="modal-desc">限额换号次数<input class="modal-input" id="tf-quotaSwitches" type="number" min="0" max="50" value="${cfg.quotaSwitches}" /></label>
             </div>
+            <label class="setting-row"><span class="setting-label">过载后 20 分钟内，空闲时双账号同时生成，先出片者交付（可能消耗两份额度）</span>
+              <input class="setting-checkbox" type="checkbox" id="tf-hedge" ${cfg.hedge ? "checked" : ""} /></label>
             <div class="modal-hint">仅对 Toonflow 生效。优先分给近 24 小时出片少的账号，每个账号同时只接一单。排队填 0 不限时，换号填 0 关闭限额重发。修改后点窗口底部保存。</div>
             <div style="max-height:260px;overflow-y:auto">${rows.join("") || '<div class="modal-desc">登录 Muse 后可在这里设置每个账号的用途。</div>'}</div>`;
         })()}
@@ -27283,6 +27285,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       museVideoCooldownHours: Math.max(1, Math.min(168, state.settings.museVideoCooldownHours ?? 24)),
       museVideoMaxSwitches: Math.max(1, Math.min(10, state.settings.museVideoMaxSwitches ?? 3)),
       toonflow: {
+        hedge: state.settings.toonflow?.hedge ?? false,
         concurrency: state.settings.toonflow?.concurrency ?? 2,
         queueSeconds: state.settings.toonflow?.queueSeconds ?? 3600,
         quotaSwitches: state.settings.toonflow?.quotaSwitches ?? 4,
@@ -32410,6 +32413,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const n = Number((ev.currentTarget as HTMLInputElement).value);
       if (Number.isFinite(n)) modal.museVideoMaxSwitches = Math.max(1, Math.min(10, Math.round(n)));
     }
+  });
+  document.querySelector("#tf-hedge")?.addEventListener("change", ev => {
+    if (modal.kind === "settings") modal.toonflow.hedge = (ev.currentTarget as HTMLInputElement).checked;
   });
   document.querySelector("#tf-refresh")?.addEventListener("click", async () => {
     const cur = modal;

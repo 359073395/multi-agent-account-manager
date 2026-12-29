@@ -75,10 +75,16 @@ async function poll(ctx: Context, task: Task) {
   const {base} = connection(ctx);
   const {kind, taskId} = task;
   if (!["image", "video"].includes(kind) || !/^tf_[a-f0-9]{32}$/.test(taskId)) throw new Error("叠号任务编号无效");
-  const end = Date.now() + (kind === "video" ? 930000 : 630000);
-  while (Date.now() < end) {
+  // Only the server knows how much time a job spent waiting for an
+  // account (including waits after switches). Never time those as generation.
+  let remaining = kind === "video" ? 930000 : 630000;
+  let previous = Date.now();
+  while (remaining > 0) {
     ctx.signal?.throwIfAborted();
     const state = await request(ctx, kind, taskId);
+    const now = Date.now();
+    if (state.status !== "queued") remaining -= Math.max(0, now - previous);
+    previous = now;
     if (state.id !== taskId) throw new Error("叠号任务编号不匹配");
     if (state.status === "completed") {
       if (!state.url || !/^\/v1\/media\/[a-f0-9]{32}$/.test(state.url) || !state.mime_type?.startsWith(kind + "/"))
@@ -130,7 +136,7 @@ async function submit(ctx: Context, kind: Kind, input: Generation) {
 export default {
   id: "diehao",
   label: "叠号 · Muse 直连",
-  version: "1.0.0",
+  version: "1.1.0",
   readme: "在叠号桌面版设置的 MCP 页面开启本地服务，复制地址和 Toonflow 专用密钥。最多 6 个参考文件，单个 50 MiB、合计 60 MiB。",
   rules: [
     {type:"input", field:"baseUrl", title:"叠号服务地址", value:"http://127.0.0.1:19732",

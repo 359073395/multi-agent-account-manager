@@ -71,13 +71,17 @@ mod tests {
     assert!(matches!(failure_for("video", "已达到每周视频生成数量上限"), Some(Failure::Limit(_))));
     assert!(matches!(failure_for("video", "视频服务过载（503）"), Some(Failure::Busy)));
     assert!(matches!(failure_for("video", "等待生成超时"), Some(Failure::Timeout)));
-    assert!(failure_for("image", "已达到每周视频生成数量上限").is_none());
+    assert!(matches!(failure_for("image", "图片额度不足"), Some(Failure::ImageLimit)));
+    assert!(matches!(failure_for("video", "额度恢复后自动生成"), Some(Failure::Limit(_))));
+    assert!(matches!(failure_for("video", "video service is overloaded"), Some(Failure::Busy)));
+    assert!(matches!(failure_for("video", "违反政策，服务暂不可用"), Some(Failure::Stop(_))));
     assert!(failure_for("video", "正在生成，请等待 5 分钟").is_none());
   }
 }
 
 pub(super) enum Failure {
   Limit(String),
+  ImageLimit,
   Busy,
   Timeout,
   Unavailable,
@@ -184,18 +188,71 @@ impl Adapter {
   pub(super) async fn run(&self, app: &AppHandle, mgr: &Arc<SessionManager>, id: &str,
                           kind: &str, input: Input) -> Result<Asset, String> {
     let cfg = mgr.inner.lock().await.store.settings.toonflow.clone();
-    let video = kind == "video";
     let mut queue = (cfg.queue_seconds > 0).then(|| Duration::from_secs(cfg.queue_seconds.into()));
+    let primary = self.acquire(mgr, id, &mut queue).await?;
+    let extra_id = format!("{id}:backup");
+    let backup = if kind == "video" && cfg.hedge && self.overload_until.load(Ordering::Relaxed) > now_epoch_ms() {
+      let mut jobs = self.jobs.lock().await;
+      let mut locked = mgr.inner.lock().await;
+      jobs.insert(extra_id.clone(), Job::new("video", 0, self.next_seq.fetch_add(1, Ordering::Relaxed)));
+      // Only use spare capacity; do not queue behind or displace another job.
+      let spare = reserve(&mut locked.store, &mut jobs, &extra_id, now_epoch_ms()).ok().flatten();
+      if spare.is_none() { jobs.remove(&extra_id); }
+      spare
+    } else { None };
+    let mut first_reply = String::new();
+    let Some(second) = backup else {
+      return Box::pin(self.branch(app, mgr, id, kind, &input, primary, queue,
+        cfg.quota_switches, &mut first_reply)).await;
+    };
+    let mut second_reply = String::new();
+    let (result, cancel) = {
+      let mut a = Box::pin(self.branch(app, mgr, id, kind, &input, primary, queue,
+        cfg.quota_switches, &mut first_reply));
+      let mut b = Box::pin(self.branch(app, mgr, &extra_id, kind, &input, second,
+        Some(Duration::from_secs(5)), cfg.quota_switches, &mut second_reply));
+      tokio::select! {
+        result = &mut a => if result.is_ok() { (result, Some(false)) } else {
+          self.release_branch(id).await;
+          (b.await.or(result), None)
+        },
+        result = &mut b => if result.is_ok() { (result, Some(true)) } else {
+          self.release_branch(&extra_id).await;
+          (a.await, None)
+        }
+      }
+    };
+    if let Some(stop_first) = cancel {
+      let (other, reply) = if stop_first { (id, first_reply) } else { (extra_id.as_str(), second_reply) };
+      let account = self.jobs.lock().await.get(other).filter(|j| matches!(j.state, State::Running))
+        .map(|j| j.account.clone());
+      if let Some(uuid) = account.filter(|_| !reply.is_empty()) {
+        let _ = Box::pin(mgr.cancel_direct_message(app, "muse", &uuid, &reply)).await;
+      }
+    }
+    self.jobs.lock().await.remove(&extra_id);
+    self.wake.notify_waiters();
+    result
+  }
+
+  async fn release_branch(&self, id: &str) {
+    if let Some(job) = self.jobs.lock().await.get_mut(id) { job.state = State::Backoff; }
+    self.wake.notify_waiters();
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn branch(&self, app: &AppHandle, mgr: &Arc<SessionManager>, id: &str,
+    kind: &str, input: &Input, mut account: String, mut queue: Option<Duration>,
+    mut switches: u8, reply_id: &mut String) -> Result<Asset, String> {
+    let video = kind == "video";
     let mut remaining = Duration::from_secs(if video { 600 } else { 240 });
-    let mut switches = cfg.quota_switches;
     let mut busy_retries = 3;
     let mut ordinary = 1;
     loop {
-      let account = self.acquire(mgr, id, &mut queue).await?;
       let start = Instant::now();
-      let mut reply_id = String::new();
+      reply_id.clear();
       let result = tokio::time::timeout(remaining,
-        Box::pin(generate(app, mgr, &account, kind, &input, &mut reply_id))).await;
+        Box::pin(generate(app, mgr, &account, kind, input, reply_id))).await;
       remaining = remaining.saturating_sub(start.elapsed());
       let failure = match result {
         Ok(Ok(asset)) => {
@@ -205,7 +262,7 @@ impl Adapter {
         Ok(Err(err)) => err,
         Err(_) => {
           if !reply_id.is_empty() {
-            let _ = Box::pin(mgr.cancel_direct_message(app, "muse", &account, &reply_id)).await;
+            let _ = Box::pin(mgr.cancel_direct_message(app, "muse", &account, reply_id)).await;
           }
           Failure::Timeout
         }
@@ -213,10 +270,12 @@ impl Adapter {
       let busy = matches!(failure, Failure::Busy);
       match failure {
         Failure::Stop(reason) => return Err(reason.into()),
-        Failure::Limit(reason) => {
-          mgr.cool_toonflow_video(app, &account, Some(&reason), false).await;
+        Failure::Limit(_) | Failure::ImageLimit => {
+          if let Failure::Limit(reason) = failure {
+            mgr.cool_toonflow_video(app, &account, Some(&reason), false).await;
+          }
           if switches == 0 || remaining.as_secs() < 60 {
-            return Err("账号视频额度或地区不可用，切号次数已用完或剩余生成时间不足 60 秒".into());
+            return Err("账号额度或地区不可用，切号次数已用完或剩余生成时间不足 60 秒".into());
           }
           switches -= 1;
         }
@@ -255,6 +314,8 @@ impl Adapter {
       let mut jobs = self.jobs.lock().await;
       jobs.get_mut(id).ok_or("任务已失效")?.state =
         State::Queued(self.next_seq.fetch_add(1, Ordering::Relaxed));
+      drop(jobs);
+      account = self.acquire(mgr, id, &mut queue).await?;
     }
   }
 }

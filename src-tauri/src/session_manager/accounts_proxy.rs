@@ -4367,7 +4367,8 @@ impl SessionManager {
       let mut locked = self.inner.lock().await;
       let configured_hours = locked.store.settings.muse_video_cooldown_hours.clamp(1, 168) as u64;
       let configured_ms = configured_hours * 3_600_000;
-      let limit_kind = reason.and_then(crate::protocol_muse::classify_muse_video_limit);
+      let limit_kind = reason.and_then(crate::protocol_muse::classify_muse_video_limit)
+        .or_else(|| matches!(mode, VideoCooldown::Quota).then_some(crate::protocol_muse::MuseVideoLimitKind::Daily));
       let sanitized_reason = reason.and_then(sanitize_video_cooldown_reason);
       let mut until_out = now.saturating_add(configured_ms);
       let mut changed = false;

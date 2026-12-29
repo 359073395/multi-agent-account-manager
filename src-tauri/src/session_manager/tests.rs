@@ -3047,6 +3047,38 @@
   }
 
   #[test]
+  fn toonflow_schedule_and_usage_survive_restart() {
+    let root = std::env::temp_dir().join(format!("maam-toonflow-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("accounts.json");
+    let id = "00000000-0000-4000-8000-000000000103";
+    let mut acc = make_test_account(ProviderId::muse(), id, "test");
+    let now = now_ms();
+    acc.toonflow_usage.timeout_streak = 2;
+    acc.toonflow_usage.use_count = 4;
+    acc.toonflow_usage.last_used_ms = now;
+    acc.video_completed_timestamps_ms = vec![now - 4000];
+    acc.video_quota_cooldown_kind = Some("timeout".into());
+    acc.video_quota_cooldown_until_ms = Some(now + 7_200_000);
+    let mut store = AccountsStoreFile::default();
+    store.accounts.push(acc);
+    store.settings.toonflow.image_only.push(id.to_string());
+    store.settings.toonflow.concurrency = 7;
+    store.settings.toonflow.queue_seconds = 0;
+    store.settings.toonflow.quota_switches = 0;
+    store.settings.toonflow.hedge = true;
+    save_store_atomic(&path, &store).unwrap();
+    let reloaded = crate::storage::load_or_migrate_store(&path).store;
+    assert_eq!(reloaded.settings.toonflow, store.settings.toonflow);
+    let a = &reloaded.accounts[0];
+    assert_eq!(a.toonflow_usage, store.accounts[0].toonflow_usage);
+    assert_eq!(a.video_completed_timestamps_ms, vec![now - 4000]);
+    assert_eq!(a.video_quota_cooldown_kind.as_deref(), Some("timeout"));
+    assert_eq!(a.video_quota_cooldown_until_ms, Some(now + 7_200_000));
+    std::fs::remove_dir_all(&root).unwrap();
+  }
+
+  #[test]
   fn cloud_sync_normalize_synced_cookie_specs_sanitizes_and_deduplicates() {
     let raw = vec![
       platform::ImportedCookieSpec {

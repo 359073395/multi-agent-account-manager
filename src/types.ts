@@ -326,6 +326,7 @@ export interface LocalGatewayPoolTestResult {
 
 export interface AppSettings {
   toonflow?: {
+    hedge: boolean;
     concurrency: number;
     queueSeconds: number;
     quotaSwitches: number;
