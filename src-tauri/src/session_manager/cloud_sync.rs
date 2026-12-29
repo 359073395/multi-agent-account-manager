@@ -3477,12 +3477,15 @@ impl SessionManager {
         if !resolve_provider(&acc.provider_id).is_some_and(|s| s.info.enabled) {
           return false;
         }
-        let key = AccountKey {
-          provider_id: acc.provider_id.clone(),
-          uuid: acc.uuid.clone(),
-        };
-        if locked.warm_pool.contains_key(&key) {
-          return false;
+        #[cfg(desktop)]
+        {
+          let key = AccountKey {
+            provider_id: acc.provider_id.clone(),
+            uuid: acc.uuid.clone(),
+          };
+          if locked.warm_pool.contains_key(&key) {
+            return false;
+          }
         }
         let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
         if sc.get(&key_str).is_some_and(|list| !list.is_empty()) {

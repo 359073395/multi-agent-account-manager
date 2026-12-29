@@ -3617,7 +3617,7 @@ mod desktop_runtime {
         let table = &*table_ptr;
         let rows = std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize);
         let mut detected_tun: Option<String> = None;
-        let mut best_phys: Option<(u32, String)> = None;
+        let mut best_phys: Option<((bool, u32), String)> = None;
 
         for row in rows {
           let family = row.DestinationPrefix.Prefix.si_family;
