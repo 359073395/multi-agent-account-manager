@@ -5712,6 +5712,28 @@ impl SessionManager {
     view_instance_id: u64,
     reason: &str,
   ) {
+    {
+      let locked = self.inner.lock().await;
+      let pdir = locked.app_data_dir.join("profiles").join(&key.uuid);
+      let recently_synced = locked
+        .recent_synced_cookie_keys
+        .get(&key)
+        .is_some_and(|ts| now_ms().saturating_sub(*ts) <= 180_000);
+      if view_instance_id == 0
+        && recently_synced
+        && (Self::load_deferred_windows_cookies(&pdir).is_some()
+          || !reason.starts_with("webview"))
+      {
+        crate::observability::log_account_audit(
+          key.provider_id.as_str(),
+          &key.uuid,
+          "auth_state",
+          "preserve_synced",
+          reason,
+        );
+        return;
+      }
+    }
     self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
     self.invalidate_sync_cookie_cache(&base_account_key(&key));
     if key.provider_id.is_cue() {
@@ -6086,7 +6108,7 @@ impl SessionManager {
       )
     };
 
-    if became_authenticated {
+    if became_authenticated && view_instance_id > 0 {
       self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
       self.invalidate_sync_cookie_cache(&base_account_key(&key));
       let pdir = {

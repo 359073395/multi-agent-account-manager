@@ -410,6 +410,23 @@ export interface IpPurityReport {
   sources: string[];
 }
 
+export type TunBypassStatus =
+  | "no_tun"
+  | "bypassed"
+  | "tun_not_bypassed"
+  | "bypass_fallback"
+  | "unsupported";
+
+export interface NetworkDiag {
+  detectedTunIface?: string;
+  physicalIface?: string;
+  tunBypassStatus: TunBypassStatus | string;
+  systemProxyUrl?: string;
+  dnsMode?: string;
+  nodeEndpoint?: string;
+  warnings?: string[];
+}
+
 export interface ProxyTestResult {
   ok: boolean;
   latencyMs: number;
@@ -425,6 +442,8 @@ export interface ProxyTestResult {
   relayIp?: string;
   relayLocation?: string;
   landingLabel?: string;
+  networkDiag?: NetworkDiag | null;
+  testRunId?: string;
 }
 
 export interface QuotaDetail {
@@ -515,6 +534,7 @@ export type GroupReplyStatus =
   | "queued"
   | "sending"
   | "streaming"
+  | "reconciling"
   | "waiting_approval"
   | "done"
   | "needs_auth"

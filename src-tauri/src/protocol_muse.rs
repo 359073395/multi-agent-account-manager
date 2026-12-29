@@ -6017,6 +6017,13 @@ fn muse_awaiting_expected_media(state: &MuseStreamState) -> bool {
     return !muse_state_has_expected_media(state);
   }
   if let Some(inferred) = muse_inferred_async_media_kind(state) {
+    if state.saw_message_done
+      && state.active_subagent_count == 0
+      && !is_muse_waiting_activity(&state.last_activity_code)
+      && state.last_meaningful_event_at.elapsed() >= Duration::from_secs(12)
+    {
+      return false;
+    }
     return !muse_state_has_media_kind(state, inferred);
   }
   false
