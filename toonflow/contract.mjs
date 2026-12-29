@@ -1,0 +1,74 @@
+// Offline smoke test: bun toonflow/contract.mjs (or Node 24+).
+import { strict as assert } from "node:assert";
+import { createServer } from "node:http";
+import provider from "./diehao.ts";
+
+const taskId = "tf_" + "a".repeat(32);
+const ticket = "/v1/media/" + "e".repeat(32);
+const apiKey = "tf_" + "b".repeat(64);
+const requests = [];
+let saved, fail = false, disconnected = false;
+const server = createServer(async (req, res) => {
+  const reply = obj => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(obj));
+  };
+  if (req.url === "/ref") {
+    assert.equal(req.headers.authorization, undefined);
+    res.setHeader("Content-Type", "image/png");
+    res.end("reference");
+    return;
+  }
+  if (req.url === ticket) {
+    assert.equal(req.headers.authorization, undefined);
+    res.end("asset");
+    return;
+  }
+  assert.equal(req.headers.authorization, "Bearer " + apiKey);
+  const video = req.url.startsWith("/v1/videos");
+  const base = video ? "/v1/videos" : "/v1/images/tasks";
+  if (req.method === "POST") {
+    assert.equal(req.url, base);
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    requests.push(JSON.parse(data));
+    return reply({id:taskId, status:"queued"});
+  }
+  assert.equal(req.url, base + "/" + taskId);
+  if (disconnected) return req.socket.destroy();
+  if (fail) return reply({id:taskId, status:"failed", error:"任务失败"});
+  reply({id:taskId, status:"completed", url:ticket, mime_type:video ? "video/mp4" : "image/png"});
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+try {
+  const baseUrl = "http://127.0.0.1:" + server.address().port;
+  const ctx = {config:{baseUrl,apiKey}, tool:{fetch}, async saveTaskData(data) {saved=data;}};
+  const still = {type:"url", url:baseUrl + "/ref"};
+  const image = await provider.generateImage.call(ctx,{model:"muse-image",prompt:"水杯",images:[still]});
+  assert.equal(image[0].mimeType,"image/png");
+  assert.equal(requests[0].images[0],"data:"+"image/png;base64,"+btoa("reference"));
+  const mixed = {model:"muse-video",prompt:"@Image1 和 @Image2，接 @Video1",ratio:"9:16",duration:8,
+    firstFrame:still, images:[{type:"base64",data:"Qg==",mimeType:"image/jpeg"}],
+    videos:[{type:"binary",data:new Uint8Array([1,2,3]),mimeType:"video/mp4"}],
+    audios:[{type:"base64",data:"QQ==",mimeType:"audio/mpeg"}], other:{video_mode:"extend"}};
+  disconnected=true;
+  await assert.rejects(provider.generateVideo.call(ctx,mixed));
+  assert.deepEqual(saved,{kind:"video",taskId});
+  disconnected=false;
+  const [video] = await provider.resumeTask.call(ctx,saved);
+  assert.equal(video.url,baseUrl+ticket);
+  assert.equal(await (await fetch(video.url)).text(),"asset");
+  assert.equal(requests[1].video_mode,"extend");
+  assert.deepEqual(requests[1].images,[requests[0].images[0],"data:"+"image/jpeg;base64,"+btoa("B")]);
+  assert.equal(requests[1].videos[0],"data:video/mp4;base64,AQID");
+  assert.equal(requests[1].audios[0],"data:audio/mpeg;base64,QQ==");
+  fail=true;
+  await assert.rejects(provider.resumeTask.call(ctx,saved),{code:"MEDIA_TASK_FAILED"});
+  await assert.rejects(provider.generateVideo.call(ctx,{...mixed,images:Array(7).fill(still)}), /6 个/);
+  await assert.rejects(provider.resumeTask.call({...ctx,config:{baseUrl:"https://example.org",apiKey}},saved),/本机/);
+  assert.equal(requests.length,2);
+  console.log("PASS: image, mixed references, interrupted poll, resume without resubmission, download, errors, limits, loopback");
+} finally {
+  server.closeAllConnections?.();
+  server.close();
+}
