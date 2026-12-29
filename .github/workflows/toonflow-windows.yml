@@ -1,0 +1,42 @@
+name: Toonflow · Windows
+on:
+  push:
+    branches: [codex/toonflow-direct]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toonflow-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      DIEHAO_EDITION: community
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: npm ci
+      - run: node scripts/fetch-sing-box.mjs --targets x86_64-pc-windows-msvc
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --release --locked toonflow
+      - run: npm run tauri -- build --bundles nsis --config src-tauri/tauri.desktop.conf.json --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diehao-Toonflow-Windows-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
