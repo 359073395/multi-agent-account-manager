@@ -8,62 +8,10 @@
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Android%20%7C%20iOS-2ea44f?style=flat-square)](#下载与安装)
 [![X](https://img.shields.io/badge/X-@ldjx__7-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/ldjx_7)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
-[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-0064e0?style=flat-square)](https://linux.do/)
 
-> **官网**：[diehao.ldjx7.qzz.io](https://diehao.ldjx7.qzz.io) ｜ **小白图文教程**：[diehao.ldjx7.qzz.io/guide](https://diehao.ldjx7.qzz.io/guide) ｜ **Telegram**：[加入群聊](https://t.me/+MvesIGdQFGxiODk9) ｜ **QQ 3群**：**`1138663613`**
+> **官网**：[diehao.ldjx7.qzz.io](https://diehao.ldjx7.qzz.io) ｜ **小白图文教程**：[diehao.ldjx7.qzz.io/guide](https://diehao.ldjx7.qzz.io/guide)
 
 [快速开始](#3-分钟快速开始) · [核心功能](#核心功能) · [界面预览](#界面预览) · [下载与安装](#下载与安装) · [本地开发](#本地开发)
-
-<!-- SPONSORS:START -->
-## 赞助商
-
-> 以下服务由第三方赞助提供，与叠号无从属或担保关系，请自行甄别。
-
-<table>
-  <tr>
-    <td align="center" width="410">
-      <a href="https://api.diehao.top/r/sp/yund_pro?src=readme" target="_blank" rel="noopener noreferrer"><img src="https://api.diehao.top/sponsors/yund-poster-wide.jpg?v=20261222" alt="YunD.Pro 云巅" width="360" /></a><br />
-      <a href="https://api.diehao.top/r/sp/yund_pro?src=readme" target="_blank" rel="noopener noreferrer"><strong>YunD.Pro 云巅</strong></a> <code>批发低至1元</code> · <a href="https://api.diehao.top/r/sp/yund_pro?src=readme" target="_blank" rel="noopener noreferrer">立即选购 ↗</a><br /><sub>叠号专属 Muse CK 号一键导入，AI 订阅代充 · 成品号 · 邮箱</sub>
-    </td>
-    <td align="center" width="410">
-      <a href="https://api.diehao.top/r/sp/pepeip?src=readme" target="_blank" rel="noopener noreferrer"><img src="https://api.diehao.top/sponsors/pepeip-poster-wide.jpg?v=20261222e" alt="PepeIP" width="360" /></a><br />
-      <a href="https://api.diehao.top/r/sp/pepeip?src=readme" target="_blank" rel="noopener noreferrer"><strong>PepeIP</strong></a> <code>赞助商</code> · <a href="https://api.diehao.top/r/sp/pepeip?src=readme" target="_blank" rel="noopener noreferrer">访问官网 ↗</a><br /><sub>海外原生静态住宅 IP 与跨境业务服务器资源，适用于跨境电商与海外业务环境</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="410">
-      <a href="https://api.diehao.top/r/sp/proxylane?src=readme" target="_blank" rel="noopener noreferrer"><img src="https://api.diehao.top/sponsors/proxylane-readme-zh.png?v=20261224" alt="ProxyLane" width="360" /></a><br />
-      <a href="https://api.diehao.top/r/sp/proxylane?src=readme" target="_blank" rel="noopener noreferrer"><strong>ProxyLane</strong></a> <code>7 折优惠</code> · <a href="https://api.diehao.top/r/sp/proxylane?src=readme" target="_blank" rel="noopener noreferrer">7 折获取 ↗</a><br /><sub>一账号一个静态家庭 IP，覆盖 20+ 国家，独享、租期内固定不变、不限流量，支持 HTTP / SOCKS5；另有覆盖 195 国的住宅代理池，支持 {session} 粘性会话，最长 72 小时，98.7% 的 IP 经 Scamalytics 评为低风险。优惠码 DIEHAO30 享 7 折，每个账号可用一次。</sub>
-    </td>
-    <td width="410"></td>
-  </tr>
-</table>
-<!-- SPONSORS:END -->
-
-## 加入交流群
-
-<table>
-  <tr>
-    <td align="center"><img src="public/community-qr-2.jpg" alt="叠号 QQ 交流 3群二维码" width="170" /><br/><sub><b>QQ 交流 3群</b><br/><code>1138663613</code></sub></td>
-    <td align="center"><img src="public/community-wechat-qr-2.jpg" alt="叠号微信交流 4群二维码" width="170" /><br/><sub><b>微信交流 4群</b><br/>扫码入群</sub></td>
-    <td align="center"><img src="public/community-qr.jpg" alt="作者 QQ 二维码" width="170" /><br/><sub><b>作者 QQ</b><br/><code>550964438</code></sub></td>
-    <td align="center"><img src="public/community-wechat-qr.jpg" alt="作者个人微信二维码" width="170" /><br/><sub><b>作者个人微信</b><br/>扫码添加</sub></td>
-  </tr>
-</table>
-
-> 问题反馈 · 许愿新平台 · 交流玩法｜[Telegram](https://t.me/+MvesIGdQFGxiODk9) · [X (`@ldjx_7`)](https://x.com/ldjx_7)
-
-## Token 赞助
-
-如果「叠号」帮你省下了时间，欢迎赞助一点 AI Token 续命 ☕（开源免费、纯属自愿，感谢支持！）
-
-<p>
-  <img src="public/sponsor-wechat.jpg" alt="微信支付二维码" width="170" />
-  <img src="public/sponsor-alipay.jpg" alt="支付宝二维码" width="170" />
-  <img src="public/sponsor-binance.png" alt="币安支付二维码" width="170" />
-</p>
-
----
 
 **叠号**是一款基于 Tauri 2 构建的跨平台 AI 多账号工作台（macOS / Windows / Android / iOS）。把多个平台的 AI 账号装进同一个应用，各自独立登录、互不串号，还能拉群协作、独立分 IP、同步到手机。
 
