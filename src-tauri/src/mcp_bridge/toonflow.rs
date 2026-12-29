@@ -2,19 +2,21 @@
 use super::{constant_time_eq, now_epoch_ms, read_http_body, write_http_response};
 use crate::protocol_client::DirectUploadAttachment;
 use crate::session_manager::SessionManager;
-use crate::storage::{AuthState, GroupReplyStatus};
+use crate::storage::{AccountsStoreFile, AuthState, GroupReplyStatus};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf},
+  sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 use tauri::AppHandle;
-use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Mutex};
+use tokio::{io::AsyncWriteExt, net::TcpStream, sync::{Mutex, Notify}};
 use uuid::Uuid;
 
 const MIB: usize = 1024 * 1024;
 const BODY_LIMIT: usize = 82 * MIB;
 const KEEP_MS: u64 = 86_400_000;
+mod scheduler;
 
 pub(super) fn key(master: &str) -> String {
   let mut mac = Hmac::<sha2::Sha256>::new_from_slice(master.as_bytes()).expect("HMAC key");
@@ -124,17 +126,30 @@ fn cached_asset(root: &Path, filename: &str, kind: &str) -> Option<Asset> {
   Some(Asset { path, mime, ticket: Uuid::new_v4().simple().to_string() })
 }
 
-enum State { Running, Ready(Asset), Failed(String) }
+enum State { Queued(u64), Running, Backoff, Ready(Asset), Failed(String) }
 struct Job {
   kind: &'static str,
   account: String,
   started: u64,
   state: State,
+  tried: HashSet<String>,
+  bytes: usize,
+  attempts: u32,
 }
 impl Job {
+  fn new(kind: &'static str, bytes: usize, seq: u64) -> Self {
+    Self { kind, account: String::new(), started: now_epoch_ms(), state: State::Queued(seq),
+      tried: HashSet::new(), bytes, attempts: 0 }
+  }
+
+  fn active(&self) -> bool {
+    matches!(self.state, State::Queued(_) | State::Running | State::Backoff)
+  }
+
   fn response(&self, id: &str) -> Value {
     match &self.state {
-      State::Running => json!({"id":id,"status":"processing"}),
+      State::Queued(_) => json!({"id":id,"status":"queued","attempts":self.attempts}),
+      State::Running | State::Backoff => json!({"id":id,"status":"processing","attempts":self.attempts}),
       State::Failed(reason) => json!({"id":id,"status":"failed","error":reason}),
       State::Ready(asset) => {
         let url = format!("/v1/media/{}", asset.ticket);
@@ -148,54 +163,55 @@ impl Job {
 #[derive(Default)]
 pub(super) struct Adapter {
   jobs: Mutex<HashMap<String, Job>>,
+  next_seq: AtomicU64,
+  overload_until: AtomicU64,
+  wake: Notify,
   // The listener can receive large base64 requests. Bound the number retained during upload.
   reading: Mutex<()>,
 }
 
 impl Adapter {
+  pub(super) fn stats(&self) -> Option<Value> {
+    let jobs = self.jobs.try_lock().ok()?;
+    let accounts: Vec<_> = jobs.values().filter(|j| matches!(j.state, State::Running))
+      .map(|j| &j.account).collect();
+    Some(json!({
+      "running": accounts.len(), "accounts": accounts,
+      "waiting": jobs.values().filter(|j| matches!(j.state, State::Queued(_))).count(),
+      "backoff": jobs.values().filter(|j| matches!(j.state, State::Backoff)).count(),
+    }))
+  }
+
   async fn start(self: &Arc<Self>, app: AppHandle, mgr: Arc<SessionManager>,
                  kind: &'static str, input: Input) -> Result<Value, &'static str> {
     let now = now_epoch_ms();
     let mut jobs = self.jobs.lock().await;
-    jobs.retain(|_, j| now.saturating_sub(j.started) < KEEP_MS);
+    jobs.retain(|_, j| j.active() || now.saturating_sub(j.started) < KEEP_MS);
+    let bytes = input.attachments.iter().map(|a| a.data_base64.len()).sum::<usize>() + input.prompt.len();
+    if jobs.values().filter(|j| j.active()).map(|j| j.bytes).sum::<usize>() + bytes > 384 * MIB {
+      return Err("排队中的参考素材过多，请等待部分任务完成");
+    }
     if jobs.len() >= 256 {
-      if let Some(id) = jobs.iter().filter(|(_, j)| !matches!(j.state, State::Running))
+      if let Some(id) = jobs.iter().filter(|(_, j)| !j.active())
         .min_by_key(|(_, j)| j.started).map(|(id,_)| id.clone()) {
         jobs.remove(&id);
       } else { return Err("任务已满，请稍后再试"); }
     }
-    let account = {
-      let locked = mgr.inner.lock().await;
-      locked.store.accounts.iter()
-        .filter(|a| a.provider_id.is_muse() && a.auth_state == AuthState::Authenticated)
-        .filter(|a| kind != "video" || !a.video_quota_cooldown_until_ms.is_some_and(|t| t > now))
-        .filter(|a| !jobs.values().any(|j| j.account == a.uuid && matches!(j.state, State::Running)))
-        .filter(|a| !locked.store.cue_direct_chats.iter().any(|c| {
-          c.provider_id.as_ref().is_some_and(|p| p.is_muse()) && c.account_uuid == a.uuid
-            && c.messages.last().is_some_and(|m| super::is_reply_in_flight(m.status)
-              || m.status == GroupReplyStatus::WaitingApproval)
-        }))
-        .min_by_key(|a| {
-          let last = jobs.values().filter(|j| j.account == a.uuid).map(|j| j.started).max().unwrap_or(0);
-          (last, a.video_completed_timestamps_ms.len())
-        })
-        .map(|a| a.uuid.clone()).ok_or("暂无空闲 Muse 账号，请检查登录状态、当前任务和视频冷却时间")?
-    };
     let id = format!("tf_{}", Uuid::new_v4().simple());
-    jobs.insert(id.clone(), Job { kind, account: account.clone(), started: now, state: State::Running });
+    jobs.insert(id.clone(), Job::new(kind, bytes, self.next_seq.fetch_add(1, Ordering::Relaxed)));
     drop(jobs);
     let adapter = Arc::clone(self);
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
-      let timeout = Duration::from_secs(if kind == "video" { 875 } else { 575 });
-      let result = tokio::time::timeout(timeout, generate(&app, &mgr, &account, kind, input)).await;
+      let result = Box::pin(adapter.run(&app, &mgr, &task_id, kind, input)).await;
       if let Some(job) = adapter.jobs.lock().await.get_mut(&task_id) {
+        job.started = now_epoch_ms();
         job.state = match result {
-          Ok(Ok(asset)) => State::Ready(asset),
-          Ok(Err(err)) => State::Failed(err),
-          Err(_) => State::Failed("未在时限内取到媒体，请检查叠号中的原任务，避免重复提交".into()),
+          Ok(asset) => State::Ready(asset),
+          Err(err) => State::Failed(err),
         };
       }
+      adapter.wake.notify_waiters();
     });
     Ok(json!({"id":id,"status":"queued"}))
   }
@@ -232,7 +248,7 @@ impl Adapter {
     }
     for (route, kind) in [("/v1/videos", "video"), ("/v1/images/tasks", "image")] {
       if method == "POST" && path == route {
-        let Ok(_permit) = self.reading.try_lock() else {
+        let Ok(_permit) = tokio::time::timeout(Duration::from_secs(10), self.reading.lock()).await else {
           return respond(&mut stream, "429 Too Many Requests", json!({"error":"正在接收参考素材，请稍后重试"})).await;
         };
         let bytes = match tokio::time::timeout(Duration::from_secs(45),
@@ -253,7 +269,7 @@ impl Adapter {
       }
       if let Some(id) = path.strip_prefix(route).and_then(|s| s.strip_prefix('/')).filter(|_| method == "GET") {
         let value = self.jobs.lock().await.get(id)
-          .filter(|j| j.kind == kind && now_epoch_ms().saturating_sub(j.started) < KEEP_MS)
+          .filter(|j| j.kind == kind && (j.active() || now_epoch_ms().saturating_sub(j.started) < KEEP_MS))
           .map(|j| j.response(id));
         if let Some(value) = value { return respond(&mut stream, "200 OK", value).await; }
       }
@@ -266,50 +282,72 @@ async fn respond(stream: &mut TcpStream, status: &str, value: Value) -> Result<(
   write_http_response(stream, status, &value.to_string()).await.map_err(|e| e.to_string())
 }
 
+use scheduler::Failure;
+
+fn failure_for(kind: &str, text: &str) -> Option<Failure> {
+  if kind == "video" && crate::protocol_muse::classify_muse_video_limit(text).is_some() {
+    return Some(Failure::Limit(text.into()));
+  }
+  let low = text.to_ascii_lowercase();
+  if ["http 503", "service unavailable", "service overloaded", "media_service_busy",
+      "视频服务过载", "媒体服务过载", "视频服务繁忙", "服务器过载"].iter().any(|s| low.contains(*s)) {
+    return Some(Failure::Busy);
+  }
+  if ["等待生成超时", "视频生成超时", "generation timed out", "generation_timeout"].iter().any(|s| low.contains(*s)) {
+    return Some(Failure::Timeout);
+  }
+  None
+}
+
 async fn generate(app: &AppHandle, mgr: &Arc<SessionManager>, account: &str,
-                  kind: &str, input: Input) -> Result<Asset, String> {
+                  kind: &str, input: &Input, active_id: &mut String) -> Result<Asset, Failure> {
   let provider = crate::providers::ProviderId::muse();
+  let prompt = format!("[TF:{}] 仅作任务标记，不要在画面中显示。\n{}", Uuid::new_v4().simple(), input.prompt);
   // The snapshot is captured while the two messages are inserted under the manager lock.
   // Never fall back to an earlier assistant reply, even for two identical prompts.
   let reply_id = {
-    let snapshot = Box::pin(mgr.send_direct_message_with_options(
-      app, "muse", account, &input.prompt, Some(input.attachments), Some(false),
-    )).await.map_err(|_| "无法提交，请在叠号检查 Muse 登录、代理和附件")?;
+    let snapshot = Box::pin(mgr.send_direct_turn(
+      app, "muse", account, &prompt, Some(input.attachments.clone()), Some(false), true,
+    )).await.map_err(|_| Failure::Unavailable)?;
     let messages = &snapshot.cue_direct_chats.iter()
       .find(|c| c.account_uuid == account && c.provider_id.as_ref() == Some(&provider))
-      .ok_or("叠号中未找到本次会话")?.messages;
+      .ok_or(Failure::Stop("叠号中未找到本次会话"))?.messages;
     match messages.as_slice() {
-      [.., user, reply] if user.role == "user" && user.content == input.prompt && reply.role == "assistant" => reply.id.clone(),
-      _ => return Err("无法匹配本次任务，请在叠号检查，勿重复提交".into()),
+      [.., user, reply] if user.role == "user" && user.content == prompt && reply.role == "assistant" => reply.id.clone(),
+      _ => return Err(Failure::Stop("无法匹配本次任务，请在叠号检查，勿重复提交")),
     }
   };
+  active_id.clone_from(&reply_id);
   let mut last_sync = 0;
   loop {
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let (root, files, status, latest, limited) = {
+    let (root, files, status, latest, failure) = {
       let locked = mgr.inner.lock().await;
       let chat = locked.store.cue_direct_chats.iter()
         .find(|c| c.account_uuid == account && c.provider_id.as_ref() == Some(&provider))
-        .ok_or("叠号会话已关闭")?;
-      let msg = chat.messages.iter().rev().find(|m| m.id == reply_id).ok_or("任务消息已移出当前会话")?;
+        .ok_or(Failure::Stop("叠号会话已关闭"))?;
+      let msg = chat.messages.iter().rev().find(|m| m.id == reply_id).ok_or(Failure::Stop("任务消息已移出当前会话"))?;
       let files = msg.media.iter().filter(|m| m.kind == kind).filter_map(|m| m.local_path.clone()).collect::<Vec<_>>();
       let latest = chat.messages.last().is_some_and(|m| m.id == reply_id);
-      let limited = kind == "video" && crate::protocol_muse::classify_muse_video_limit(&msg.content).is_some();
-      (locked.app_data_dir.join("media_cache"), files, msg.status, latest, limited)
+      let failure = if matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error)
+        && !msg.media.iter().any(|m| m.kind == kind) {
+        msg.error.as_deref().and_then(|s| failure_for(kind, s)).or_else(|| failure_for(kind, &msg.content))
+      } else { None };
+      (locked.app_data_dir.join("media_cache"), files, msg.status, latest, failure)
     };
     for filename in files {
       if let Some(asset) = cached_asset(&root, &filename, kind) { return Ok(asset); }
     }
+    if let Some(failure) = failure { return Err(failure); }
     match status {
-      GroupReplyStatus::NeedsAuth => return Err("Muse 登录已过期，请在叠号重新登录".into()),
-      GroupReplyStatus::Error => return Err("Muse 生成失败，请查看叠号对应会话".into()),
-      GroupReplyStatus::WaitingApproval => return Err("请在叠号中处理本次确认请求".into()),
-      GroupReplyStatus::Done if limited => return Err("当前账号视频额度或地区不可用，请在叠号检查".into()),
-      GroupReplyStatus::Done if !latest => return Err("会话已更新，为避免串片已停止补拉".into()),
+      GroupReplyStatus::NeedsAuth => return Err(Failure::Unavailable),
+      GroupReplyStatus::Error => return Err(Failure::Stop("Muse 生成失败，请查看叠号对应会话")),
+      GroupReplyStatus::WaitingApproval => return Err(Failure::Stop("请在叠号中处理本次确认请求")),
+      GroupReplyStatus::Done if !latest => return Err(Failure::Stop("会话已更新，为避免串片已停止补拉")),
       GroupReplyStatus::Done if now_epoch_ms().saturating_sub(last_sync) >= 15_000 => {
         // A text receipt or a poster isn't a video. Sync the same reply, never submit twice.
         last_sync = now_epoch_ms();
-        let _ = mgr.sync_muse_direct_task_from_remote(app, &provider, account, &reply_id, Some(&input.prompt)).await;
+        let _ = Box::pin(mgr.sync_muse_turn(app, &provider, account, &reply_id, Some(&prompt), true)).await;
       }
       _ => {}
     }
@@ -343,7 +381,7 @@ mod tests {
     assert!(cached_asset(&dir, "sample.mp4", "video").is_none());
     assert!(cached_asset(&dir, "../sample.mp4", "image").is_none());
     let asset = cached_asset(&dir, "sample.mp4", "image").unwrap();
-    let job = Job { kind: "image", account: "private".into(), state: State::Ready(asset), started: 0 };
+    let job = Job { account: "private".into(), state: State::Ready(asset), ..Job::new("image", 0, 0) };
     let out = job.response("test");
     assert_eq!(out["data"][0]["url"], out["result"]["url"]);
     assert!(!out.to_string().contains("private") && !out.to_string().contains("sample.mp4"));

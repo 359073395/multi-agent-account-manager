@@ -9566,6 +9566,7 @@ pub async fn fetch_latest_muse_history_reply(
   cookie_header: &str,
   session_id: Option<&str>,
   prompt_hint: Option<&str>,
+  strict_turn: bool,
 ) -> ProtocolOutcome<ProtocolReply> {
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
@@ -9600,7 +9601,7 @@ pub async fn fetch_latest_muse_history_reply(
   let all_entries = muse_history_entries_sorted(&hist_val);
   let clean_hint = prompt_hint.map(str::trim).filter(|s| !s.is_empty());
   let hint_prefix: String = clean_hint
-    .map(|h| h.chars().take(48).collect())
+    .map(|h| h.chars().take(if strict_turn { 37 } else { 48 }).collect())
     .unwrap_or_default();
 
   let mut chosen_user_idx: Option<usize> = None;
@@ -9608,12 +9609,15 @@ pub async fn fetch_latest_muse_history_reply(
     for (idx, entry) in all_entries.iter().enumerate().rev() {
       if history_entry_role(entry) == "user" {
         let user_txt = extract_muse_reply_text_from_entries(&[*entry]);
-        if user_txt.contains(&hint_prefix) || hint_prefix.contains(user_txt.trim()) {
+        if user_txt.contains(&hint_prefix) || (!strict_turn && hint_prefix.contains(user_txt.trim())) {
           chosen_user_idx = Some(idx);
           break;
         }
       }
     }
+  }
+  if strict_turn && chosen_user_idx.is_none() {
+    return ProtocolOutcome::FallbackWebView("尚未找到本次 Toonflow 请求".into());
   }
   if chosen_user_idx.is_none() {
     chosen_user_idx = all_entries
@@ -9628,6 +9632,7 @@ pub async fn fetch_latest_muse_history_reply(
     Some(ui) => all_entries[ui + 1..]
       .iter()
       .copied()
+      .take_while(|e| !strict_turn || history_entry_role(e) != "user")
       .filter(|e| {
         history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation"
       })

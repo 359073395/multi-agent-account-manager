@@ -1852,6 +1852,18 @@ impl SessionManager {
     assistant_msg_id: &str,
     prompt_hint: Option<&str>,
   ) -> Result<bool, String> {
+    self.sync_muse_turn(app, provider_id, raw_uuid, assistant_msg_id, prompt_hint, false).await
+  }
+
+  pub(crate) async fn sync_muse_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    provider_id: &ProviderId,
+    raw_uuid: &str,
+    assistant_msg_id: &str,
+    prompt_hint: Option<&str>,
+    toonflow: bool,
+  ) -> Result<bool, String> {
     if !provider_id.is_muse() {
       return Ok(false);
     }
@@ -1913,6 +1925,7 @@ impl SessionManager {
       &cookie_header,
       session_id.as_deref(),
       hint,
+      toonflow,
     )
     .await;
     let crate::protocol_client::ProtocolOutcome::Ok(reply) = outcome else {
@@ -1928,8 +1941,9 @@ impl SessionManager {
       )
       .await;
     let has_new_media = !cached_media.is_empty() && cached_media.len() >= existing_media_len;
-    let has_better_text = clean_text.trim().chars().count() > existing_content.trim().chars().count()
-      && !clean_text.trim().is_empty();
+    let has_better_text = !clean_text.trim().is_empty()
+      && (clean_text.trim().chars().count() > existing_content.trim().chars().count()
+        || (toonflow && clean_text != existing_content));
     let recovered_video = cached_media.iter().any(|m| m.kind == "video") && existing_media_len == 0;
     if !has_new_media && !has_better_text {
       return Ok(false);
@@ -1968,7 +1982,7 @@ impl SessionManager {
         true,
       )
       .await;
-    if recovered_video {
+    if recovered_video && !toonflow {
       self.record_muse_video_success(app, &key.uuid).await;
     }
     Ok(true)
@@ -2002,6 +2016,22 @@ impl SessionManager {
     raw_content: &str,
     attachments: Option<Vec<crate::protocol_client::DirectUploadAttachment>>,
     include_history: Option<bool>,
+  ) -> Result<ManagerSnapshot, String> {
+    self.send_direct_turn(app, raw_provider, raw_uuid, raw_content, attachments, include_history, false).await
+  }
+
+  // A scheduled turn belongs to one account only. The queue owns failover,
+  // so a fallback can never be hidden behind the first account's reply ID.
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) async fn send_direct_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    raw_content: &str,
+    attachments: Option<Vec<crate::protocol_client::DirectUploadAttachment>>,
+    include_history: Option<bool>,
+    toonflow: bool,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     if !provider_id.is_cue()
@@ -2235,6 +2265,11 @@ impl SessionManager {
           }
         }
       }
+      if toonflow && locked.store.cue_direct_chats[pos].messages.last().is_some_and(|msg|
+        !matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::NeedsAuth | GroupReplyStatus::Error))
+      {
+        return Err("Muse 账号已有任务".into());
+      }
       let bound_thread = locked.store.cue_direct_chats[pos].thread_url.clone();
       let last_remote_event_id = locked.store.cue_direct_chats[pos].last_remote_event_id.clone();
       let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_external() {
@@ -2277,7 +2312,7 @@ impl SessionManager {
         .take(2)
         .map(|m| m.content.as_str())
         .collect();
-      if Self::should_inject_studio_workflow_prompt(&content, &recent_user_texts) {
+      if !toonflow && Self::should_inject_studio_workflow_prompt(&content, &recent_user_texts) {
         let wf_prefix = Self::build_studio_workflow_prompt();
         let base_user = ctx_prompt.take().unwrap_or_else(|| {
           if content.is_empty() && !atts.is_empty() {
@@ -2288,7 +2323,7 @@ impl SessionManager {
         });
         ctx_prompt = Some(format!("{wf_prefix}\n\n{base_user}"));
       }
-      if locked.store.settings.ai_note_access_enabled {
+      if !toonflow && locked.store.settings.ai_note_access_enabled {
         let note_prefix = note_agent::build_note_index_prompt(&locked.store.notes);
         let base_user = ctx_prompt.take().unwrap_or_else(|| {
           if content.is_empty() && !atts.is_empty() {
@@ -2299,7 +2334,7 @@ impl SessionManager {
         });
         ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
       }
-      if !key.provider_id.is_external() {
+      if !toonflow && !key.provider_id.is_external() {
         if let Some(cu_prefix) = Self::build_context_desktop_prompt(&locked) {
           let chat_key = format!("direct:{}:{}", key.provider_id.as_str(), uuid);
           crate::desktop_tools::reset_chat_desktop_session(&chat_key);
@@ -2314,7 +2349,7 @@ impl SessionManager {
         }
       }
       #[cfg(desktop)]
-      if let Some(ref attach_note) = cached_attach_note {
+      if let Some(ref attach_note) = cached_attach_note.filter(|_| !toonflow) {
         let base_user = ctx_prompt.take().unwrap_or_else(|| {
           if content.is_empty() && !atts.is_empty() {
             "请查看并处理我上传的附件。".to_string()
@@ -2405,6 +2440,7 @@ impl SessionManager {
         Some(user_msg_id),
         assistant_msg_id,
         true,
+        toonflow,
       );
     }
 
@@ -2443,6 +2479,7 @@ impl SessionManager {
       user_msg_id,
       assistant_msg_id,
       allow_read_followup,
+      false,
     );
   }
 
@@ -2876,6 +2913,7 @@ impl SessionManager {
     user_msg_id: Option<String>,
     assistant_msg_id: String,
     allow_read_followup: bool,
+    toonflow: bool,
   ) {
     let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
     {
@@ -3584,6 +3622,9 @@ impl SessionManager {
                 Some(prog_tx.clone()),
               )
               .await;
+              if toonflow {
+                break resolved_muse;
+              }
               let limit_text = match &resolved_muse {
                 crate::protocol_client::ProtocolOutcome::Ok(r)
                   if !r.media.iter().any(|m| m.kind == "video")
@@ -3903,6 +3944,9 @@ impl SessionManager {
               true,
             )
             .await;
+          if toonflow {
+            return;
+          }
           let has_desktop_actions =
             !crate::desktop_tools::parse_desktop_action_blocks(&final_reply_copy).is_empty();
           if let Some(dmeta) = dot_followup_meta {
@@ -4486,6 +4530,7 @@ impl SessionManager {
         Some(retry_user_id),
         msg_id.to_string(),
         true,
+        false,
       );
     }
     Ok(snap)

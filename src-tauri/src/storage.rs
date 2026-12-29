@@ -697,6 +697,8 @@ impl Default for LocalMcpServerConfig {
 #[serde(rename_all = "camelCase")]
 pub struct LocalMcpStatus {
   pub toonflow_key: String,
+  #[serde(default)]
+  pub toonflow_queue: Option<Value>,
   pub supported: bool,
   pub enabled: bool,
   pub running: bool,
@@ -777,8 +779,43 @@ fn default_muse_video_max_switches() -> u8 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToonflowSettings {
+  pub concurrency: u8,
+  pub queue_seconds: u32,
+  pub quota_switches: u8,
+  pub image_only: Vec<String>,
+  pub excluded: Vec<String>,
+}
+
+impl Default for ToonflowSettings {
+  fn default() -> Self {
+    Self { concurrency: 2, queue_seconds: 3600, quota_switches: 4, image_only: vec![], excluded: vec![] }
+  }
+}
+
+impl ToonflowSettings {
+  pub fn normalized(mut self) -> Self {
+    self.concurrency = self.concurrency.clamp(1, 50);
+    self.queue_seconds = self.queue_seconds.min(86400);
+    self.quota_switches = self.quota_switches.min(50);
+    self
+  }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToonflowUsage {
+  pub last_used_ms: u64,
+  pub use_count: u64,
+  pub timeout_streak: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+  #[serde(default)]
+  pub toonflow: ToonflowSettings,
   #[serde(default = "default_true")]
   pub minimize_to_tray: bool,
   #[serde(default)]
@@ -868,6 +905,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
   fn default() -> Self {
     Self {
+      toonflow: ToonflowSettings::default(),
       minimize_to_tray: true,
       prevent_sleep: false,
       telemetry_enabled: true,
@@ -1050,6 +1088,8 @@ pub fn normalize_account_group_name(raw: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountRecord {
+  #[serde(default)]
+  pub toonflow_usage: ToonflowUsage,
   pub provider_id: ProviderId,
   pub uuid: String,
   pub alias: String,
@@ -2380,7 +2420,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("video_quota_cooldown_kind"))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| matches!(*s, "daily" | "weekly" | "region"))
+        .filter(|s| matches!(*s, "daily" | "weekly" | "region" | "timeout"))
         .map(ToString::to_string);
       let video_quota_cooldown_reason = item_obj
         .get("videoQuotaCooldownReason")
@@ -2440,6 +2480,8 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         lightweight_chat,
         cue_agents,
         active_cue_agent_uid,
+        toonflow_usage: item_obj.get("toonflowUsage").cloned()
+          .and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
         video_quota_cooldown_until_ms,
         video_quota_cooldown_kind,
         video_quota_cooldown_reason,
@@ -2484,6 +2526,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
 
   let mut settings = AppSettings::default();
   if let Some(settings_obj) = obj.get("settings").and_then(|v| v.as_object()) {
+    if let Some(cfg) = settings_obj.get("toonflow").cloned()
+      .and_then(|v| serde_json::from_value::<ToonflowSettings>(v).ok())
+    {
+      settings.toonflow = cfg.normalized();
+    }
     settings.download_directory = settings_obj
       .get("downloadDirectory")
       .and_then(|value| value.as_str())

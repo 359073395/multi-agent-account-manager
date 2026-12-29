@@ -826,6 +826,7 @@ type ModalMode =
       museVideoSwitchGroup: string;
       museVideoCooldownHours: number;
       museVideoMaxSwitches: number;
+      toonflow: NonNullable<import("./types").AppSettings["toonflow"]>;
       uiZoomPercent: number;
       downloadDirectory: string;
       pickingDownloadDirectory?: boolean;
@@ -7800,7 +7801,7 @@ function formatVideoCooldownLeft(ms: number): string {
   return h > 0 ? `${h}h${m}m` : `${m}m`;
 }
 
-type MuseVideoCooldownKind = "daily" | "weekly" | "region";
+type MuseVideoCooldownKind = "daily" | "weekly" | "region" | "timeout";
 type MuseVideoQuotaTone = "normal" | "warn" | "critical" | "cooling";
 
 interface MuseVideoQuotaInfo {
@@ -7823,6 +7824,7 @@ interface MuseVideoQuotaInfo {
 }
 
 function videoCooldownKindLabel(kind: MuseVideoCooldownKind | null): string {
+  if (kind === "timeout") return "生成超时";
   if (kind === "weekly") return t("7天周限额");
   if (kind === "region") return t("地区受限");
   return t("24h 滚动限额");
@@ -7857,7 +7859,7 @@ function computeMuseVideoQuotaInfo(acc: AccountRecord): MuseVideoQuotaInfo | nul
   const cooldownLeftMs = cooldownUntilMs !== null ? Math.max(0, cooldownUntilMs - now) : 0;
   const rawKind = (acc.videoQuotaCooldownKind || "").trim().toLowerCase();
   const cooldownKind: MuseVideoCooldownKind | null = cooling
-    ? rawKind === "weekly" || rawKind === "region" || rawKind === "daily"
+    ? rawKind === "weekly" || rawKind === "region" || rawKind === "daily" || rawKind === "timeout"
       ? (rawKind as MuseVideoCooldownKind)
       : "daily"
     : null;
@@ -7880,7 +7882,7 @@ function computeMuseVideoQuotaInfo(acc: AccountRecord): MuseVideoQuotaInfo | nul
       ? t("7天周限额")
       : cooldownKind === "region"
         ? t("地区受限")
-        : t("24h 冷却中")
+        : cooldownKind === "timeout" ? "超时冷却中" : t("24h 冷却中")
     : tone === "warn" || tone === "critical"
       ? t("负载偏高")
       : t("可用");
@@ -14198,6 +14200,39 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="toonflow-copy-key" class="mini-btn primary" type="button" ${localMcpSt?.running && localMcpSt.toonflowKey ? "" : "disabled"}>复制 Toonflow 专用密钥</button>
         </div>
         <div class="modal-desc">仅限本机。重置上方密钥后，请同步更新 Toonflow。每次最多 6 个参考文件。</div>
+        ${(() => {
+          const cfg = modal.toonflow;
+          const q = localMcpSt?.toonflowQueue;
+          const rows = state.accounts.filter(a => a.providerId === "muse").map(a => {
+            const info = computeMuseVideoQuotaInfo(a);
+            const title = escapeHtml(localizeAccountAlias(a.alias));
+            const mode = cfg.excluded.includes(a.uuid) ? "off" : cfg.imageOnly.includes(a.uuid) ? "image" : "all";
+            const status = !info ? "未登录" : [
+              q?.accounts.includes(a.uuid) ? "执行中" : "",
+              `24h ${info.count24h} 条 · 7天 ${info.count7d} 条`,
+              info.cooldownUntilMs ? `${videoCooldownKindLabel(info.cooldownKind)}至 ${formatVideoCooldownUntil(info.cooldownUntilMs)}` : "",
+            ].filter(Boolean).join(" · ");
+            return `<label class="setting-row">
+              <span class="setting-label" style="overflow-wrap:anywhere">${title}<br><small>${escapeHtml(status)}</small></span>
+              <select aria-label="${title} 用途" class="modal-input" style="max-width:130px" data-tf-account="${escapeHtml(a.uuid)}">
+                <option value="all" ${mode === "all" ? "selected" : ""}>图片和视频</option>
+                <option value="image" ${mode === "image" ? "selected" : ""}>仅生图</option>
+                <option value="off" ${mode === "off" ? "selected" : ""}>暂停使用</option>
+              </select></label>`;
+          });
+          return `<div class="mcp-section-head">
+              <strong>额度轮换</strong>
+              <span class="modal-desc">${q ? `执行中 ${q.running} · 排队 ${q.waiting} · 等待重试 ${q.backoff}` : "暂无队列信息"}</span>
+              <button type="button" id="tf-refresh" class="mini-btn">刷新</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px">
+              <label class="modal-desc">同时生成（1–50）<input class="modal-input" id="tf-concurrency" type="number" min="1" max="50" value="${cfg.concurrency}" /></label>
+              <label class="modal-desc">最多排队（秒）<input class="modal-input" id="tf-queueSeconds" type="number" min="0" max="86400" value="${cfg.queueSeconds}" /></label>
+              <label class="modal-desc">限额换号次数<input class="modal-input" id="tf-quotaSwitches" type="number" min="0" max="50" value="${cfg.quotaSwitches}" /></label>
+            </div>
+            <div class="modal-hint">仅对 Toonflow 生效。优先分给近 24 小时出片少的账号，每个账号同时只接一单。排队填 0 不限时，换号填 0 关闭限额重发。修改后点窗口底部保存。</div>
+            <div style="max-height:260px;overflow-y:auto">${rows.join("") || '<div class="modal-desc">登录 Muse 后可在这里设置每个账号的用途。</div>'}</div>`;
+        })()}
       </div>
 
       <div class="mcp-section-box">
@@ -27247,6 +27282,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         "",
       museVideoCooldownHours: Math.max(1, Math.min(168, state.settings.museVideoCooldownHours ?? 24)),
       museVideoMaxSwitches: Math.max(1, Math.min(10, state.settings.museVideoMaxSwitches ?? 3)),
+      toonflow: {
+        concurrency: state.settings.toonflow?.concurrency ?? 2,
+        queueSeconds: state.settings.toonflow?.queueSeconds ?? 3600,
+        quotaSwitches: state.settings.toonflow?.quotaSwitches ?? 4,
+        imageOnly: [...(state.settings.toonflow?.imageOnly ?? [])],
+        excluded: [...(state.settings.toonflow?.excluded ?? [])],
+      },
       uiZoomPercent: clampUiZoomPercent(state.settings.uiZoomPercent),
       downloadDirectory: state.settings.downloadDirectory ?? "",
       replyNotificationEnabled: state.settings.replyNotificationEnabled ?? true,
@@ -32369,6 +32411,32 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (Number.isFinite(n)) modal.museVideoMaxSwitches = Math.max(1, Math.min(10, Math.round(n)));
     }
   });
+  document.querySelector("#tf-refresh")?.addEventListener("click", async () => {
+    const cur = modal;
+    const st = await invoke<LocalMcpStatus>("get_local_mcp_status").catch(() => null);
+    if (cur.kind === "settings" && modal === cur && st) {
+      cur.localMcpStatus = st;
+      render();
+    }
+  });
+  for (const field of ["concurrency", "queueSeconds", "quotaSwitches"] as const) {
+    const el = document.querySelector<HTMLInputElement>(`#tf-${field}`);
+    el?.addEventListener("input", () => {
+      if (modal.kind !== "settings" || !Number.isFinite(el.valueAsNumber)) return;
+      modal.toonflow[field] = Math.max(Number(el.min), Math.min(Number(el.max), Math.round(el.valueAsNumber)));
+    });
+  }
+  document.querySelectorAll<HTMLSelectElement>("[data-tf-account]").forEach(el => {
+    el.addEventListener("change", () => {
+      if (modal.kind !== "settings" || !el.dataset.tfAccount) return;
+      const cfg = modal.toonflow;
+      const id = el.dataset.tfAccount;
+      cfg.imageOnly = cfg.imageOnly.filter(v => v !== id);
+      cfg.excluded = cfg.excluded.filter(v => v !== id);
+      if (el.value === "image") cfg.imageOnly.push(id);
+      if (el.value === "off") cfg.excluded.push(id);
+    });
+  });
   document.querySelector<HTMLInputElement>("#modal-reply-notification-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.replyNotificationEnabled = (ev.currentTarget as HTMLInputElement).checked;
@@ -35031,6 +35099,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           museVideoSwitchGroup: currentModal.museVideoSwitchGroup,
           museVideoCooldownHours: currentModal.museVideoCooldownHours,
           museVideoMaxSwitches: currentModal.museVideoMaxSwitches,
+          toonflow: currentModal.toonflow,
         });
         if (saved && bridgeChanged) {
           try {

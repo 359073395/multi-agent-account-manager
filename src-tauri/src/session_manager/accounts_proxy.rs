@@ -338,6 +338,7 @@ impl SessionManager {
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
         video_quota_cooldown_until_ms: None,
+        toonflow_usage: Default::default(),
         video_quota_cooldown_kind: None,
         video_quota_cooldown_reason: None,
         video_quota_streak: 0,
@@ -4347,6 +4348,19 @@ impl SessionManager {
     uuid: &str,
     reason: Option<&str>,
   ) -> u64 {
+    self.apply_video_cooldown(app, uuid, reason, VideoCooldown::Chat).await
+  }
+
+  pub(crate) async fn cool_toonflow_video(
+    &self, app: &AppHandle, uuid: &str, limit: Option<&str>, overloaded: bool,
+  ) -> u64 {
+    let mode = if limit.is_some() { VideoCooldown::Quota } else { VideoCooldown::Timeout { overloaded } };
+    self.apply_video_cooldown(app, uuid, limit.or(Some("等待生成超时")), mode).await
+  }
+
+  async fn apply_video_cooldown(
+    &self, app: &AppHandle, uuid: &str, reason: Option<&str>, mode: VideoCooldown,
+  ) -> u64 {
     let target_uuid = normalize_uuid(uuid).unwrap_or_else(|| uuid.trim().to_ascii_lowercase());
     let now = now_ms();
     let (until_ms, snap_opt) = {
@@ -4365,6 +4379,13 @@ impl SessionManager {
           }
           let (cnt_24h, oldest_24h) = video_24h_stats(&acc.video_completed_timestamps_ms, now);
           let (until, kind_str) = match limit_kind {
+            _ if matches!(mode, VideoCooldown::Timeout { .. }) => {
+              if matches!(mode, VideoCooldown::Timeout { overloaded: true }) && cnt_24h < 25 {
+                return 0;
+              }
+              acc.toonflow_usage.timeout_streak = acc.toonflow_usage.timeout_streak.saturating_add(1);
+              (timeout_until(now, cnt_24h, oldest_24h, acc.toonflow_usage.timeout_streak), "timeout")
+            }
             Some(crate::protocol_muse::MuseVideoLimitKind::Region) => {
               (now.saturating_add(12 * 3_600_000), "region")
             }
@@ -4388,20 +4409,10 @@ impl SessionManager {
                   acc.video_observed_daily_cap = Some(obs);
                 }
               }
-              let rolling_wake = oldest_24h
-                .map(|ts| ts.saturating_add(86_400_000 + 300_000))
-                .unwrap_or(0);
-              let max_cap = configured_ms.max(6 * 3_600_000);
-              let esc_ms = [3_600_000u64, 7_200_000, 14_400_000, 21_600_000]
-                [usize::from(acc.video_quota_streak.saturating_sub(1).min(3))];
-              let target = if acc.video_quota_streak == 1 && rolling_wake > now {
-                rolling_wake.clamp(now.saturating_add(1_800_000), now.saturating_add(max_cap))
-              } else {
-                now
-                  .saturating_add(esc_ms)
-                  .max(rolling_wake)
-                  .min(now.saturating_add(max_cap))
-              };
+              let max_cap = if matches!(mode, VideoCooldown::Quota) {
+                6 * 3_600_000
+              } else { configured_ms.max(6 * 3_600_000) };
+              let target = daily_until(now, oldest_24h, acc.video_quota_streak, max_cap);
               (target, "daily")
             }
             None => {
@@ -4422,10 +4433,10 @@ impl SessionManager {
           } else {
             until_out = existing_until;
           }
-          if acc.video_quota_cooldown_kind.as_deref() != Some(kind_str) {
+          if existing_until <= until && acc.video_quota_cooldown_kind.as_deref() != Some(kind_str) {
             acc.video_quota_cooldown_kind = Some(kind_str.to_string());
           }
-          if sanitized_reason.is_some() && acc.video_quota_cooldown_reason != sanitized_reason {
+          if existing_until <= until && sanitized_reason.is_some() && acc.video_quota_cooldown_reason != sanitized_reason {
             acc.video_quota_cooldown_reason = sanitized_reason;
           }
           changed = true;
@@ -4469,6 +4480,7 @@ impl SessionManager {
           acc.video_quota_cooldown_kind = None;
           acc.video_quota_cooldown_reason = None;
           acc.video_quota_streak = 0;
+          acc.toonflow_usage.timeout_streak = 0;
           changed = true;
           break;
         }
@@ -4507,11 +4519,13 @@ impl SessionManager {
         || acc.video_quota_cooldown_kind.is_some()
         || acc.video_quota_cooldown_reason.is_some()
         || acc.video_quota_streak != 0
+        || acc.toonflow_usage.timeout_streak != 0
       {
         acc.video_quota_cooldown_until_ms = None;
         acc.video_quota_cooldown_kind = None;
         acc.video_quota_cooldown_reason = None;
         acc.video_quota_streak = 0;
+        acc.toonflow_usage.timeout_streak = 0;
         locked.persist_metadata()?;
         self.mark_store_dirty();
       }
@@ -4624,6 +4638,43 @@ impl SessionManager {
 
 const VIDEO_WINDOW_24H_MS: u64 = 86_400_000;
 const VIDEO_WINDOW_7D_MS: u64 = 7 * 86_400_000;
+
+#[derive(Clone, Copy)]
+enum VideoCooldown { Chat, Quota, Timeout { overloaded: bool } }
+
+fn daily_until(now: u64, oldest: Option<u64>, streak: u8, cap: u64) -> u64 {
+  let rolling = oldest.map(|ts| ts.saturating_add(VIDEO_WINDOW_24H_MS + 300_000)).unwrap_or(0);
+  let delay = if streak == 1 && rolling > now {
+    1_800_000
+  } else {
+    [1, 2, 4, 6][usize::from(streak.saturating_sub(1).min(3))] * 3_600_000
+  };
+  now.saturating_add(delay).max(rolling).min(now.saturating_add(cap))
+}
+
+fn timeout_until(now: u64, count: usize, oldest: Option<u64>, streak: u8) -> u64 {
+  if count < 25 && streak < 2 { return now.saturating_add(1_200_000); }
+  let rolling = oldest.map(|ts| ts.saturating_add(VIDEO_WINDOW_24H_MS + 300_000)).unwrap_or(0);
+  if rolling > now {
+    rolling.clamp(now.saturating_add(3_600_000), now.saturating_add(21_600_000))
+  } else {
+    now.saturating_add(if streak == 1 { 3_600_000 } else { 7_200_000 })
+  }
+}
+
+#[test]
+fn toonflow_cooldown_windows_and_streaks() {
+  let hour = 3_600_000;
+  let now = 30 * hour;
+  let daily = |old, n| daily_until(now, old, n, 6 * hour) - now;
+  assert_eq!([1, 2, 3, 4, 5].map(|n| daily(None, n)), [1, 2, 4, 6, 6].map(|h| h * hour));
+  assert_eq!(daily(Some(now - 23 * hour), 1), hour + 300_000);
+  assert_eq!(daily(Some(now - 24 * hour + 1), 1), hour / 2);
+  assert_eq!(daily(Some(now - hour), 1), 6 * hour);
+  assert_eq!(timeout_until(now, 24, None, 1) - now, hour / 3);
+  assert_eq!(timeout_until(now, 25, Some(now - hour), 1) - now, 6 * hour);
+  assert_eq!(timeout_until(now, 0, None, 2) - now, 2 * hour);
+}
 
 pub(crate) fn prune_video_timestamps(raw: &[u64], now: u64) -> Vec<u64> {
   let cutoff = now.saturating_sub(VIDEO_WINDOW_7D_MS);

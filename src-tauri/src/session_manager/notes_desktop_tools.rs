@@ -3478,6 +3478,7 @@ impl SessionManager {
     muse_video_switch_group: Option<String>,
     muse_video_cooldown_hours: Option<u16>,
     muse_video_max_switches: Option<u8>,
+    toonflow: Option<crate::storage::ToonflowSettings>,
   ) -> Result<ManagerSnapshot, String> {
     let shortcut = raw_shortcut.trim().to_string();
     if shortcut.chars().count() > 80 {
@@ -3642,6 +3643,9 @@ impl SessionManager {
       }
       if let Some(max_sw) = muse_video_max_switches {
         locked.store.settings.muse_video_max_switches = max_sw.clamp(1, 10);
+      }
+      if let Some(cfg) = toonflow {
+        locked.store.settings.toonflow = cfg.normalized();
       }
       locked.store.settings.minimize_to_tray = minimize_to_tray;
       locked.store.settings.prevent_sleep = next_prevent_sleep;

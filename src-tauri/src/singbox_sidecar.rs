@@ -5894,6 +5894,7 @@ default            192.168.1.1        UGScIg                en0
       cue_agents: Vec::new(),
       active_cue_agent_uid: None,
       video_quota_cooldown_until_ms: None,
+      toonflow_usage: Default::default(),
       video_quota_cooldown_kind: None,
       video_quota_cooldown_reason: None,
       video_quota_streak: 0,

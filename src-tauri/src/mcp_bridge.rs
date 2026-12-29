@@ -2153,6 +2153,7 @@ pub struct LocalMcpServerRuntime {
   server_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
   lifecycle_lock: tokio::sync::Mutex<()>,
   mcp_tasks: LocalMcpTaskMap,
+  media: Arc<toonflow::Adapter>,
 }
 
 impl LocalMcpServerRuntime {
@@ -2171,6 +2172,7 @@ impl LocalMcpServerRuntime {
       server_handle: tokio::sync::Mutex::new(None),
       lifecycle_lock: tokio::sync::Mutex::new(()),
       mcp_tasks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+      media: Arc::new(toonflow::Adapter::default()),
     })
   }
 
@@ -2180,6 +2182,7 @@ impl LocalMcpServerRuntime {
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
     LocalMcpStatus {
       toonflow_key: toonflow::key(&cfg.token),
+      toonflow_queue: self.media.stats(),
       supported: true,
       enabled: cfg.enabled,
       running: self.running.load(Ordering::SeqCst),
@@ -2244,7 +2247,7 @@ impl LocalMcpServerRuntime {
     let rt = Arc::clone(self);
     let expected_token = next_cfg.token.clone();
     let tasks_ref = Arc::clone(&self.mcp_tasks);
-    let media = Arc::new(toonflow::Adapter::default());
+    let media = Arc::clone(&self.media);
     let handle = tauri::async_runtime::spawn(async move {
       loop {
         tokio::select! {
@@ -2670,6 +2673,7 @@ mod tests {
       cue_agents: vec![],
       active_cue_agent_uid: None,
       video_quota_cooldown_until_ms: None,
+      toonflow_usage: Default::default(),
       video_quota_cooldown_kind: None,
       video_quota_cooldown_reason: None,
       video_quota_streak: 0,

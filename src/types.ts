@@ -255,6 +255,7 @@ export interface LocalMcpServerConfig {
 
 export interface LocalMcpStatus {
   toonflowKey?: string;
+  toonflowQueue?: {running: number; waiting: number; backoff: number; accounts: string[]};
   supported: boolean;
   enabled: boolean;
   running: boolean;
@@ -324,6 +325,13 @@ export interface LocalGatewayPoolTestResult {
 }
 
 export interface AppSettings {
+  toonflow?: {
+    concurrency: number;
+    queueSeconds: number;
+    quotaSwitches: number;
+    imageOnly: string[];
+    excluded: string[];
+  };
   minimizeToTray: boolean;
   preventSleep?: boolean;
   telemetryEnabled?: boolean;

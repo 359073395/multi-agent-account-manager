@@ -1831,6 +1831,7 @@ async fn update_app_settings(
   muse_video_switch_group: Option<String>,
   muse_video_cooldown_hours: Option<u16>,
   muse_video_max_switches: Option<u8>,
+  toonflow: Option<storage::ToonflowSettings>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以修改应用设置".to_string());
@@ -1869,6 +1870,7 @@ async fn update_app_settings(
       muse_video_switch_group,
       muse_video_cooldown_hours,
       muse_video_max_switches,
+      toonflow,
     )
     .await
 }
@@ -2162,6 +2164,7 @@ async fn get_local_mcp_status(
     let _ = mgr;
     Ok(LocalMcpStatus {
       toonflow_key: String::new(),
+      toonflow_queue: None,
       supported: false,
       enabled: false,
       running: false,
