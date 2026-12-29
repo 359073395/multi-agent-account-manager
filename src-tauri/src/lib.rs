@@ -2161,6 +2161,7 @@ async fn get_local_mcp_status(
   {
     let _ = mgr;
     Ok(LocalMcpStatus {
+      toonflow_key: String::new(),
       supported: false,
       enabled: false,
       running: false,

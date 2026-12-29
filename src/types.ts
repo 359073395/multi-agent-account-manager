@@ -254,6 +254,7 @@ export interface LocalMcpServerConfig {
 }
 
 export interface LocalMcpStatus {
+  toonflowKey?: string;
   supported: boolean;
   enabled: boolean;
   running: boolean;

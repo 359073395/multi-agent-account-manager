@@ -696,6 +696,7 @@ impl Default for LocalMcpServerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalMcpStatus {
+  pub toonflow_key: String,
   pub supported: bool,
   pub enabled: bool,
   pub running: bool,

@@ -18,6 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+mod toonflow;
+
 const MCP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(25);
 #[cfg(desktop)]
 const MCP_HTTP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -2177,6 +2179,7 @@ impl LocalMcpServerRuntime {
     let port = if cfg.port >= 1024 { cfg.port } else { default_local_mcp_port() };
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
     LocalMcpStatus {
+      toonflow_key: toonflow::key(&cfg.token),
       supported: true,
       enabled: cfg.enabled,
       running: self.running.load(Ordering::SeqCst),
@@ -2241,6 +2244,7 @@ impl LocalMcpServerRuntime {
     let rt = Arc::clone(self);
     let expected_token = next_cfg.token.clone();
     let tasks_ref = Arc::clone(&self.mcp_tasks);
+    let media = Arc::new(toonflow::Adapter::default());
     let handle = tauri::async_runtime::spawn(async move {
       loop {
         tokio::select! {
@@ -2252,8 +2256,9 @@ impl LocalMcpServerRuntime {
                 let mgr_conn = Arc::clone(&mgr);
                 let tok = expected_token.clone();
                 let tasks_conn = Arc::clone(&tasks_ref);
+                let media = Arc::clone(&media);
                 tauri::async_runtime::spawn(async move {
-                  let _ = handle_local_mcp_http(stream, app_conn, mgr_conn, &tok, tasks_conn).await;
+                  let _ = handle_local_mcp_http(stream, app_conn, mgr_conn, &tok, tasks_conn, media).await;
                 });
               }
               Err(err) => {
@@ -2287,7 +2292,7 @@ async fn write_http_response(
   stream.flush().await
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
+async fn read_http_head(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
   let mut buf = Vec::with_capacity(4096);
   let mut tmp = [0u8; 2048];
   let header_end = loop {
@@ -2316,6 +2321,12 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
       headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
     }
   }
+  Ok((req_line, headers, buf.split_off(header_end + 4)))
+}
+
+async fn read_http_body(stream: &mut TcpStream, headers: &HashMap<String, String>,
+                        initial: Vec<u8>, limit: usize) -> Result<Vec<u8>, String> {
+  let mut tmp = [0u8; 16384];
   let is_chunked = headers
     .get("transfer-encoding")
     .map(|v| {
@@ -2325,12 +2336,12 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
     .unwrap_or(false);
 
   if is_chunked {
-    let mut raw = buf[header_end + 4..].to_vec();
+    let mut raw = initial;
     let mut decoded = Vec::new();
     let mut pos = 0usize;
     loop {
       while raw[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
-        if raw.len() > 2 * 1024 * 1024 + 65_536 {
+        if raw.len() > limit + 65_536 {
           return Err("请求体过大".to_string());
         }
         let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
@@ -2351,7 +2362,7 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
       if chunk_len == 0 {
         break;
       }
-      if decoded.len().saturating_add(chunk_len) > 2 * 1024 * 1024 {
+      if decoded.len().saturating_add(chunk_len) > limit || raw.len() > limit + 65_536 {
         return Err("请求体过大".to_string());
       }
       while raw.len() < pos + chunk_len + 2 {
@@ -2367,29 +2378,29 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
       decoded.extend_from_slice(&raw[pos..pos + chunk_len]);
       pos += chunk_len + 2;
     }
-    return Ok((req_line, headers, decoded));
+    return Ok(decoded);
   }
 
   let content_len: usize = headers
     .get("content-length")
     .and_then(|v| v.parse().ok())
     .unwrap_or(0);
-  if content_len > 2 * 1024 * 1024 {
+  if content_len > limit {
     return Err("请求体过大".to_string());
   }
-  let mut body = buf[header_end + 4..].to_vec();
+  let mut body = initial;
   while body.len() < content_len {
     let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
       .await
       .map_err(|_| "读取 HTTP 请求体超时".to_string())?
       .map_err(|e| e.to_string())?;
     if n == 0 {
-      break;
+      return Err("请求体未完整结束".into());
     }
     body.extend_from_slice(&tmp[..n]);
   }
   body.truncate(content_len);
-  Ok((req_line, headers, body))
+  Ok(body)
 }
 
 async fn handle_local_mcp_http(
@@ -2398,14 +2409,21 @@ async fn handle_local_mcp_http(
   mgr: Arc<SessionManager>,
   expected_token: &str,
   tasks: LocalMcpTaskMap,
+  media: Arc<toonflow::Adapter>,
 ) -> Result<(), String> {
-  let (req_line, headers, body) = read_http_request(&mut stream).await?;
+  let (req_line, headers, initial) = read_http_head(&mut stream).await?;
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
   let presented_token = auth_header
     .strip_prefix("Bearer ")
     .or_else(|| auth_header.strip_prefix("bearer "))
     .map(str::trim)
     .unwrap_or("");
+  let mut parts = req_line.split_ascii_whitespace();
+  let method = parts.next().unwrap_or("");
+  let path = parts.next().unwrap_or("");
+  if path.starts_with("/v1/") && !expected_token.is_empty() {
+    return media.serve(stream, app, mgr, expected_token, presented_token, method, path, &headers, initial).await;
+  }
   if expected_token.is_empty() || !constant_time_eq(presented_token, expected_token) {
     let _ = write_http_response(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
     return Ok(());
@@ -2419,6 +2437,7 @@ async fn handle_local_mcp_http(
     .await;
     return Ok(());
   }
+  let body = read_http_body(&mut stream, &headers, initial, 2 * 1024 * 1024).await?;
   let req: Value = match serde_json::from_slice(&body) {
     Ok(v) => v,
     Err(err) => {

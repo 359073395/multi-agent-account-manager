@@ -14187,6 +14187,20 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
 
       <div class="mcp-section-box">
+        <div class="mcp-section-head">
+          <span class="mcp-section-title">Toonflow · Muse 直连</span>
+          <span class="cu-perm-pill ${localMcpSt?.running ? "ok" : "warn"}">${localMcpSt?.running ? "可连接" : "未启动"}</span>
+        </div>
+        <div class="modal-desc">${localMcpSt?.running ? "在 Toonflow 的叠号供应商中填写下方地址和专用密钥。图片和视频使用已登录的 Muse 账号及其代理。" : "先开启上方本地 HTTP MCP 服务并保存，再复制配置。无需另开中转程序。"}</div>
+        <input class="modal-input" readonly aria-label="Toonflow 服务地址" value="http://127.0.0.1:${localMcpSt?.port || 19732}" />
+        <div class="mcp-btn-row">
+          <button id="toonflow-copy-address" class="mini-btn" type="button" ${localMcpSt?.running ? "" : "disabled"}>复制服务地址</button>
+          <button id="toonflow-copy-key" class="mini-btn primary" type="button" ${localMcpSt?.running && localMcpSt.toonflowKey ? "" : "disabled"}>复制 Toonflow 专用密钥</button>
+        </div>
+        <div class="modal-desc">仅限本机。重置上方密钥后，请同步更新 Toonflow。每次最多 6 个参考文件。</div>
+      </div>
+
+      <div class="mcp-section-box">
         <div class="mcp-section-title">${tHtml("接入外部 MCP 工具（内置大脑自动调用）")}</div>
         <div class="skill-presets-row">
           <span class="skill-presets-label">${tHtml("预设：")}</span>
@@ -33848,6 +33862,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#mcp-local-regen-btn")?.addEventListener("click", () => {
     void saveLocalMcp(true);
   });
+  for (const target of ["address", "key"]) {
+    document.querySelector(`#toonflow-copy-${target}`)?.addEventListener("click", (ev) => {
+      if (modal.kind !== "settings" || !modal.localMcpStatus?.running) return;
+      const st = modal.localMcpStatus;
+      const value = target === "key" ? st.toonflowKey : `http://127.0.0.1:${st.port}`;
+      if (value) void copyTextWithFlash(value, ev.currentTarget as HTMLButtonElement);
+    });
+  }
   document.querySelector("#mcp-local-copy-cfg-btn")?.addEventListener("click", (ev) => {
     if (modal.kind !== "settings") return;
     const st = modal.localMcpStatus;

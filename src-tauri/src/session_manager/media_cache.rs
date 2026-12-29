@@ -1,7 +1,7 @@
 use super::*;
 
 impl SessionManager {
-  pub(super) fn detect_media_mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
+  pub(crate) fn detect_media_mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
       return Some("image/png");
     }
