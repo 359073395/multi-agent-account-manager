@@ -8235,25 +8235,31 @@ async function refreshMusePanel(panel: MusePanel, manual = false): Promise<void>
     panel.refreshing = true;
     render();
   }
-  const previous = JSON.stringify([panel.queue, panel.running, panel.error, panel.scan]);
+  const previous = JSON.stringify([panel.queue, panel.running, panel.error, panel.scan, panel.scanError]);
   const priorScan = panel.scan;
   try {
     const [status, latest, scan] = await Promise.all([
-      invoke<LocalMcpStatus>("get_local_mcp_status"),
+      invoke<LocalMcpStatus>("get_local_mcp_status").catch(() => undefined),
       manual ? invoke<ManagerSnapshot>("get_manager_state") : undefined,
-      invoke<MuseScan>("muse_health_scan", { start: false }),
+      invoke<MuseScan>("muse_health_scan", { start: false }).catch(() => undefined),
     ]);
     if (modal !== panel) return;
     if (latest) acceptSnapshot(latest);
-    if (!panel.starting && panel.scan === priorScan) panel.scan = scan;
-    panel.queue = status.toonflowQueue;
-    panel.running = status.running;
-    panel.error = "";
+    if (!panel.starting && panel.scan === priorScan) {
+      if (scan) panel.scan = scan;
+      else panel.scanError = "暂时无法读取巡检进度。";
+      if (scan && panel.scanError === "暂时无法读取巡检进度。") panel.scanError = "";
+    }
+    if (status) {
+      panel.queue = status.toonflowQueue;
+      panel.running = status.running;
+    }
+    panel.error = status ? "" : "暂时无法读取队列，显示最近记录。";
   } catch {
     panel.error = "暂时无法读取队列，显示最近记录。";
   } finally {
     panel.refreshing = false;
-    if (modal === panel && (manual || previous !== JSON.stringify([panel.queue, panel.running, panel.error, panel.scan]))) {
+    if (modal === panel && (manual || previous !== JSON.stringify([panel.queue, panel.running, panel.error, panel.scan, panel.scanError]))) {
       render();
     }
   }

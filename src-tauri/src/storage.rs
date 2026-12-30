@@ -817,6 +817,10 @@ pub enum MuseSessionIssue {
 pub enum MuseCheck {
   Valid,
   Unreachable,
+  Timeout,
+  ProxyError,
+  Unexpected,
+  ServiceError,
   Unreadable,
   Recheck,
   NeedsLogin,

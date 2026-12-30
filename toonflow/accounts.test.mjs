@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { matchesMuseFilter, museExpiryCluster, museRows, nextMuseRow } from "../src/features/museAccounts.ts";
+
+test("真实桌面面板调用的命令必须能通过 Tauri 本地管理页权限检查", () => {
+  const read = file => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const src = read("src/main.ts");
+  const panel = src.slice(src.indexOf("function renderMuseStatusBar"), src.indexOf("function renderAccountGroupFilterBar"));
+  const commands = new Set([...panel.matchAll(/(?:invoke(?:<\w+>)?|callCommand)\("(\w+)"/g)].map(m => m[1]));
+  const acl = JSON.parse(read("src-tauri/capabilities/manager.json"));
+  const manifest = read("src-tauri/build.rs").split("];", 1)[0];
+  assert.ok(acl.local && acl.webviews.includes("manager"));
+  assert.ok(commands.has("muse_health_scan") && commands.has("recheck_active_muse"));
+  for (const cmd of commands) {
+    assert.ok(manifest.includes(`"${cmd}"`), `unregistered: ${cmd}`);
+    assert.ok(acl.permissions.includes(`allow-${cmd.replaceAll("_", "-")}`), `denied: ${cmd}`);
+  }
+});
 
 test("临期与待复查不改变调度；跨日集中到期排除未登录及已暂停账号", () => {
   const state = fixture();

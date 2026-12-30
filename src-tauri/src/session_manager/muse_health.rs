@@ -51,8 +51,17 @@ fn stamp(a: &AccountRecord) -> Option<Stamp> {
 }
 
 fn apply_check(a: &mut AccountRecord, before: &Stamp, probe: &Probe, now: u64) -> Option<MuseCheck> {
-  if stamp(a).as_ref() != Some(before) { return None; }
+  let mut current = stamp(a)?;
+  // A webview can record a new expiry while a quota request is in flight.
+  // Keep that newer observation, and never apply an old rejection to it.
+  let expiry_changed = current.expiry != before.expiry || current.session_only != before.session_only;
+  current.expiry = before.expiry;
+  current.session_only = before.session_only;
+  if &current != before { return None; }
   let mut result = probe.result;
+  if expiry_changed && matches!(result, MuseCheck::NeedsLogin | MuseCheck::Verification | MuseCheck::SiteBlocked) {
+    return None;
+  }
   let health = &mut a.toonflow_usage.muse_health;
   if result == MuseCheck::NeedsLogin {
     // A lone rejection can be a stale session read. Require separate rounds.
@@ -62,7 +71,7 @@ fn apply_check(a: &mut AccountRecord, before: &Stamp, probe: &Probe, now: u64) -
   }
   if result == MuseCheck::Valid {
     health.valid_at_ms = now;
-    if probe.expiry.expires_at_ms.is_some() || probe.expiry.session_only {
+    if !expiry_changed && (probe.expiry.expires_at_ms.is_some() || probe.expiry.session_only) {
       health.observe_expiry(a.cookie_expires_at_ms, probe.expiry.expires_at_ms, now);
       a.cookie_expires_at_ms = probe.expiry.expires_at_ms;
       a.cookie_session_only = probe.expiry.session_only;
@@ -135,6 +144,19 @@ mod tests {
     a.toonflow_usage.use_count += 1;
     assert_eq!(apply_check(&mut a, &s, &Probe::failed(MuseCheck::NeedsLogin), 20), None);
     assert!(a.toonflow_usage.session_issue.is_none());
+  }
+
+  #[test]
+  fn toonflow_health_retains_fresh_browser_expiry_while_quota_loads() {
+    let mut a = logged_in();
+    let s = stamp(&a).unwrap();
+    a.cookie_expires_at_ms = Some(950_000);
+    let mut success = Probe::failed(MuseCheck::Valid);
+    success.expiry.expires_at_ms = Some(500_000);
+    assert_eq!(apply_check(&mut a, &s, &success, 1_000), Some(MuseCheck::Valid));
+    assert_eq!(a.cookie_expires_at_ms, Some(950_000));
+    assert_eq!(apply_check(&mut a, &s, &Probe::failed(MuseCheck::NeedsLogin), 2_000), None);
+    assert_eq!(a.toonflow_usage.muse_health.result, Some(MuseCheck::Valid));
   }
 
   #[test]
@@ -211,7 +233,7 @@ impl SessionManager {
     };
     let probe = match proxy {
       Ok(url) => self.probe_muse(app, key, url.as_ref()).await,
-      Err(_) => Probe::failed(MuseCheck::Unreachable),
+      Err(_) => Probe::failed(MuseCheck::ProxyError),
     };
     let mut locked = self.inner.lock().await;
     let i = self.scan_candidate(&locked, key, manual)?;
@@ -240,9 +262,9 @@ impl SessionManager {
         if result.is_some() { status.checked += 1; }
         match result {
           None => status.skipped += 1,
-          Some(MuseCheck::Unreadable | MuseCheck::Unreachable | MuseCheck::Recheck) => status.uncertain += 1,
           Some(MuseCheck::Valid) => {}
-          _ => status.held += 1,
+          Some(MuseCheck::NeedsLogin | MuseCheck::Verification | MuseCheck::SiteBlocked) => status.held += 1,
+          _ => status.uncertain += 1,
         }
       }
       if result.is_some() { tokio::time::sleep(Duration::from_millis(500)).await; }
@@ -299,15 +321,25 @@ impl SessionManager {
     };
     let Ok((header, expiry)) = read else { return Probe::failed(MuseCheck::Unreadable); };
     if header.trim().is_empty() { return Probe::failed(MuseCheck::Unreadable); }
-    let check = crate::protocol_muse::fetch_account_status_inner(proxy, &header, true);
-    match tokio::time::timeout(Duration::from_secs(25), check).await {
-      Ok(ProtocolOutcome::Ok(status)) => Probe { result: MuseCheck::Valid, expiry, quota: Some(status) },
+    let check = crate::protocol_muse::check_existing_session(proxy, &header, true);
+    match tokio::time::timeout(Duration::from_secs(18), check).await {
+      Ok(ProtocolOutcome::Ok(true)) => {
+        // Slow billing data must not turn a successful login check into a timeout.
+        let quota = tokio::time::timeout(Duration::from_secs(8),
+          crate::protocol_muse::fetch_account_quota(proxy, &header)).await.ok();
+        Probe { result: MuseCheck::Valid, expiry, quota }
+      }
       Ok(ProtocolOutcome::NeedsAuth(_)) => Probe::failed(MuseCheck::NeedsLogin),
       Ok(ProtocolOutcome::FallbackWebView(err)) => Probe::failed(match crate::protocol_muse::session_issue(&err) {
         Some(MuseSessionIssue::Verification) => MuseCheck::Verification,
         Some(MuseSessionIssue::SiteBlocked) => MuseCheck::SiteBlocked,
+        _ if err == "Muse 登录检查超时" => MuseCheck::Timeout,
+        _ if proxy.is_some() && err == "Muse 连接失败" => MuseCheck::ProxyError,
+        _ if err == "Muse 鉴权响应解析失败" => MuseCheck::Unexpected,
+        _ if err.starts_with("Muse 鉴权请求失败: HTTP ") || err == "Muse 暂时无法确认登录状态" => MuseCheck::ServiceError,
         _ => MuseCheck::Unreachable,
       }),
+      Err(_) => Probe::failed(MuseCheck::Timeout),
       _ => Probe::failed(MuseCheck::Unreachable),
     }
   }

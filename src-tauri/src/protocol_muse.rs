@@ -339,7 +339,7 @@ pub async fn auth_check(
   check_existing_session(proxy_url, cookie_header, false).await
 }
 
-async fn check_existing_session(
+pub(crate) async fn check_existing_session(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
   background: bool,
@@ -358,6 +358,8 @@ async fn check_existing_session(
     .await
   {
     Ok(r) => r,
+    Err(e) if background && e.is_timeout() => return ProtocolOutcome::FallbackWebView("Muse 登录检查超时".into()),
+    Err(e) if background && e.is_connect() => return ProtocolOutcome::FallbackWebView("Muse 连接失败".into()),
     Err(e) => return ProtocolOutcome::FallbackWebView(format!("Muse 鉴权请求失败: {e}")),
   };
   let status = resp.status().as_u16();
@@ -721,25 +723,24 @@ pub async fn fetch_account_status(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<MuseAccountStatus> {
-  fetch_account_status_inner(proxy_url, cookie_header, false).await
-}
-
-pub(crate) async fn fetch_account_status_inner(
-  proxy_url: Option<&url::Url>,
-  cookie_header: &str,
-  background: bool,
-) -> ProtocolOutcome<MuseAccountStatus> {
-  match check_existing_session(proxy_url, cookie_header, background).await {
+  match auth_check(proxy_url, cookie_header).await {
     ProtocolOutcome::NeedsAuth(msg) => return ProtocolOutcome::NeedsAuth(msg),
     ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
     ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}
   }
+  ProtocolOutcome::Ok(fetch_account_quota(proxy_url, cookie_header).await)
+}
+
+pub(crate) async fn fetch_account_quota(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+) -> MuseAccountStatus {
   let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
-    return ProtocolOutcome::Ok(MuseAccountStatus {
+    return MuseAccountStatus {
       quota_text: None,
       quota_percent: None,
       quota_detail: None,
-    });
+    };
   };
   let action_id = MUSE_SUB_ACTION_ID
     .get_or_init(|| Mutex::new(None))
@@ -764,11 +765,11 @@ pub(crate) async fn fetch_account_status_inner(
     Some((qt, qp, qd)) => (qt, qp, Some(qd)),
     None => (None, None, None),
   };
-  ProtocolOutcome::Ok(MuseAccountStatus {
+  MuseAccountStatus {
     quota_text,
     quota_percent,
     quota_detail,
-  })
+  }
 }
 
 async fn post_muse_json_with_retry(

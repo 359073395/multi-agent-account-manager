@@ -30,6 +30,7 @@ export function museCheckLabel(account: AccountRecord) {
   const result = account.toonflowUsage?.museHealth?.result;
   return result ? ({
     valid: "巡检通过", unreachable: "连接异常", unreadable: "未读到会话",
+    timeout: "登录检查超时", proxy_error: "代理连接失败", unexpected: "登录响应无法识别", service_error: "站点响应异常",
     recheck: "登录待复查", needs_login: "需重新登录", verification: "需人工验证",
     site_blocked: "站点拦截",
   })[result] : "尚未巡检";
@@ -64,7 +65,8 @@ export function museRows(state: ManagerSnapshot, queue?: MuseQueue, now = Date.n
     const needsLogin = account.authState !== "authenticated" || Boolean(account.toonflowUsage?.sessionIssue);
     const pageError = errors.has(id) && !needsLogin;
     const result = account.toonflowUsage?.museHealth?.result;
-    const uncertain = !needsLogin && !paused && (result === "recheck" || result === "unreachable" || result === "unreadable");
+    const uncertain = !needsLogin && !paused && Boolean(result
+      && ["recheck", "unreachable", "unreadable", "timeout", "proxy_error", "unexpected", "service_error"].includes(result));
     const expiry = !needsLogin && !paused && account.cookieExpiresAtMs || null;
     const expiring = expiry !== null && expiry <= now + 7 * day;
     const category: Exclude<MuseFilter, "all" | "expiring" | "uncertain"> = paused ? "paused" : needsLogin ? "attention"

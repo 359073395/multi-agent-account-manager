@@ -526,7 +526,8 @@ export interface AccountRecord {
     sessionIssue?: "needs_login" | "verification" | "site_blocked" | null;
     sessionCheckedAtMs?: number;
     museHealth?: {
-      result: "valid" | "unreachable" | "unreadable" | "recheck" | "needs_login" | "verification" | "site_blocked" | null;
+      result: "valid" | "unreachable" | "unreadable" | "timeout" | "proxy_error" | "unexpected" | "service_error"
+        | "recheck" | "needs_login" | "verification" | "site_blocked" | null;
       checkedAtMs: number;
       validAtMs: number;
       changes: { observedAtMs: number; fromMs: number; toMs: number }[];

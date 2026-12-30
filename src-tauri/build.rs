@@ -42,6 +42,8 @@ const APP_COMMANDS: &[&str] = &[
   "send_cue_direct_message",
   "clear_cue_direct_chat",
   "set_account_lightweight_chat",
+  "muse_health_scan",
+  "recheck_active_muse",
   "prewarm_account",
   "batch_set_lightweight_chat",
   "send_direct_message",
