@@ -1021,6 +1021,10 @@ impl SessionManager {
         .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         .ok_or_else(|| "未找到对应的账号记录".to_string())?
         .clone();
+      #[cfg(desktop)]
+      if !review && !emit_notice && super::muse_health::pause_background_checks(&acc) {
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
       let bound_thread_url = locked
         .store
         .cue_direct_chats

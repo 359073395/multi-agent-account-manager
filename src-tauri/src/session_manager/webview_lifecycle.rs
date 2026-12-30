@@ -5145,14 +5145,17 @@ impl SessionManager {
 
         let labels_opt = {
           let locked = mgr.inner.lock().await;
-          let account_exists = locked
+          let watched = locked
             .store
             .accounts
             .iter()
-            .any(|a| a.provider_id == key.provider_id && a.uuid == key.uuid);
-          if !account_exists {
+            .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid);
+          if watched.is_none() {
             None
           } else {
+            // IDENTITY_PROBE_JS also requests login and billing data. Keep this
+            // watcher asleep while the route is held, but allow interactive login.
+            let network_paused = watched.is_some_and(super::muse_health::pause_background_checks);
             let is_visible = locked
               .active_slot
               .as_ref()
@@ -5165,7 +5168,7 @@ impl SessionManager {
                   e.webview_label.clone(),
                   e.popup_label.clone(),
                   is_visible,
-                  e.suspended.load(Ordering::SeqCst),
+                  e.suspended.load(Ordering::SeqCst) || network_paused,
                 ))
               } else {
                 None

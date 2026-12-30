@@ -109,6 +109,11 @@ fn stamp(a: &AccountRecord) -> Option<Stamp> {
     })
 }
 
+pub(super) fn pause_background_checks(a: &AccountRecord) -> bool {
+  a.provider_id.is_muse() && a.auth_state == AuthState::Authenticated
+    && a.toonflow_usage.session_issue.is_none() && a.toonflow_usage.muse_health.network_held()
+}
+
 fn apply_check(a: &mut AccountRecord, before: &Stamp, probe: &Probe, now: u64) -> Option<MuseCheck> {
   let mut current = stamp(a)?;
   // A webview can record a new expiry while a quota request is in flight.
@@ -213,6 +218,7 @@ mod tests {
       let probe = after_route(Err(error), async { panic!("read session on failed route") }).await.unwrap();
       apply_check(&mut a, &s, &probe, 50);
       assert!(a.toonflow_usage.muse_health.network_held());
+      assert!(pause_background_checks(&a));
       assert!(a.toonflow_usage.session_issue.is_none());
       assert_eq!(a.cookie_expires_at_ms, Some(500_000));
     }
@@ -221,10 +227,29 @@ mod tests {
       let p = after_route(Ok(()), async { Some(Probe::failed(r)) }).await.unwrap();
       apply_check(&mut a, &s, &p, 100);
       assert_eq!(a.toonflow_usage.muse_health.network_held(), r != MuseCheck::Valid);
+      assert_eq!(pause_background_checks(&a), r != MuseCheck::Valid);
       assert!(a.toonflow_usage.session_issue.is_none());
     }
     assert_eq!(a.toonflow_usage.use_count, 12);
     assert_eq!(a.toonflow_usage.timeout_streak, 1);
+  }
+
+  #[test]
+  fn toonflow_network_does_not_block_interactive_login_or_override_a_new_binding() {
+    let mut a = logged_in();
+    let store = AccountsStoreFile::default();
+    a.proxy_pool_node_id = Some("first".into());
+    let prior = route_stamp(&store, &a);
+    a.proxy_pool_node_id = Some("second".into());
+    assert!(prior != route_stamp(&store, &a));
+    a.toonflow_usage.muse_health.result = Some(MuseCheck::ProxyError);
+    assert!(pause_background_checks(&a));
+    a.toonflow_usage.record_session(Some(MuseSessionIssue::Verification), 50);
+    assert!(!pause_background_checks(&a));
+    a.toonflow_usage.record_session(None, 100);
+    assert!(a.toonflow_usage.muse_health.network_held());
+    a.auth_state = AuthState::Unknown;
+    assert!(!pause_background_checks(&a));
   }
 
   #[test]
