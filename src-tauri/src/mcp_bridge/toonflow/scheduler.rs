@@ -85,6 +85,29 @@ mod tests {
   }
 
   #[test]
+  fn toonflow_session_holds_apply_to_both_media_and_preserve_account_modes() {
+    use crate::storage::MuseSessionIssue::*;
+    let mut store = pool(&["verify", "expired", "blocked", "paused", "new"]);
+    for (a, issue) in store.accounts.iter_mut().zip([Verification, NeedsLogin, SiteBlocked, NeedsLogin]) {
+      a.toonflow_usage.record_session(Some(issue), NOW);
+    }
+    store.settings.toonflow.excluded.push("paused".into());
+    store.settings.toonflow.image_only.push("verify".into());
+    store.accounts[4].auth_state = AuthState::Unknown;
+    let jobs = Jobs::new();
+    let image = Job::new("image", 0, 1);
+    let video = Job::new("video", 0, 2);
+    assert!(available(&store, &jobs, &image, NOW).is_err());
+    assert!(available(&store, &jobs, &video, NOW).is_err());
+    store.accounts[0].toonflow_usage.record_session(None, NOW + 1);
+    store.accounts[3].toonflow_usage.record_session(None, NOW + 1);
+    assert_eq!(available(&store, &jobs, &image, NOW + 1).unwrap().as_deref(), Some("verify"));
+    assert!(available(&store, &jobs, &video, NOW + 1).is_err());
+    store.accounts[1].toonflow_usage.record_session(None, NOW + 2);
+    assert_eq!(available(&store, &jobs, &video, NOW + 2).unwrap().as_deref(), Some("expired"));
+  }
+
+  #[test]
   fn toonflow_distinguishes_quota_busy_timeout_and_receipts() {
     assert!(matches!(failure_for("video", "已达到每周视频生成数量上限"), Some(Failure::Limit(_))));
     assert!(matches!(failure_for("video", "视频服务过载（503）"), Some(Failure::Busy)));
@@ -134,6 +157,7 @@ fn available(store: &AccountsStoreFile, jobs: &Jobs, job: &Job, now: u64) -> Res
   let mut enabled = false;
   let best = store.accounts.iter().filter(|a| {
     if !a.provider_id.is_muse() || a.auth_state != AuthState::Authenticated
+      || a.toonflow_usage.session_issue.is_some()
       || cfg.excluded.contains(&a.uuid) { return false; }
     logged_in = true;
     if video && cfg.image_only.contains(&a.uuid) { return false; }
@@ -163,7 +187,7 @@ fn available(store: &AccountsStoreFile, jobs: &Jobs, job: &Job, now: u64) -> Res
   });
   if let Some(a) = best { return Ok(Some(a.uuid.clone())); }
   if busy { return Ok(None); }
-  if !logged_in { return Err("没有可用的 Muse 账号，请检查登录状态和直连账号设置".into()); }
+  if !logged_in { return Err("没有可用的 Muse 账号，请在叠号「Muse 账号状态」检查登录、验证和暂停设置".into()); }
   if !enabled { return Err("当前账号均为仅生图，请在叠号的 Toonflow 设置中启用视频账号".into()); }
   if let Some(until) = earliest {
     let mins = (until - now).div_ceil(60_000);

@@ -302,6 +302,36 @@ fn muse_headers(cookie_header: &str) -> reqwest::header::HeaderMap {
   h
 }
 
+const MUSE_VERIFICATION: &str = "Muse 要求人工验证，请在官方网页完成验证";
+const MUSE_AUTH_BLOCKED: &str = "Muse 鉴权被风控拦截(403)，请检查代理节点";
+const MUSE_TOKEN_BLOCKED: &str = "Muse 获取 token 触发站点风控 (HTTP 403)";
+
+// Only classify errors produced by the transport, never a prompt or a model reply.
+pub(crate) fn session_issue(error: &str) -> Option<crate::storage::MuseSessionIssue> {
+  use crate::storage::MuseSessionIssue;
+  match error {
+    MUSE_VERIFICATION => Some(MuseSessionIssue::Verification),
+    MUSE_AUTH_BLOCKED | MUSE_TOKEN_BLOCKED => Some(MuseSessionIssue::SiteBlocked),
+    _ => None,
+  }
+}
+
+fn verification_required(body: &str) -> bool {
+  ["captcha_required", "captcha required", "verify you are human", "human verification required",
+    "请完成人机验证", "请完成真人验证"].iter().any(|s| body.contains(*s))
+}
+
+#[test]
+fn toonflow_verification_is_distinct_from_access_errors_and_generated_text() {
+  use crate::storage::MuseSessionIssue;
+  assert!(verification_required("captcha_required"));
+  assert!(!verification_required("access denied"));
+  assert_eq!(session_issue(MUSE_TOKEN_BLOCKED), Some(MuseSessionIssue::SiteBlocked));
+  assert_eq!(session_issue(MUSE_VERIFICATION), Some(MuseSessionIssue::Verification));
+  assert_eq!(session_issue("视频中请展示真人验证"), None);
+  assert_eq!(session_issue("Muse 鉴权请求失败: HTTP 503"), None);
+}
+
 pub async fn auth_check(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -330,22 +360,33 @@ pub async fn auth_check(
   if status == 403 {
     let trimmed = body_text.trim_start();
     let low = trimmed.to_ascii_lowercase();
+    if verification_required(&low) {
+      return ProtocolOutcome::FallbackWebView(MUSE_VERIFICATION.into());
+    }
     let looks_like_waf_html = trimmed.starts_with('<')
+      || low.contains("captcha")
       || low.contains("<!doctype html")
       || low.contains("<html")
       || low.contains("just a moment")
       || low.contains("cloudflare")
       || low.contains("attention required");
     if looks_like_waf_html {
-      return ProtocolOutcome::FallbackWebView("Muse 鉴权被风控拦截(403)，请检查代理节点".to_string());
+      return ProtocolOutcome::FallbackWebView(MUSE_AUTH_BLOCKED.into());
     }
     return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
   }
+  if !(200..300).contains(&status) {
+    return ProtocolOutcome::FallbackWebView(format!("Muse 鉴权请求失败: HTTP {status}"));
+  }
   if let Ok(v) = serde_json::from_str::<Value>(&body_text) {
-    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-      return ProtocolOutcome::Ok(true);
+    match v.get("ok").and_then(|b| b.as_bool()) {
+      Some(true) => return ProtocolOutcome::Ok(true),
+      Some(false) if verification_required(&body_text.to_ascii_lowercase()) => {
+        return ProtocolOutcome::FallbackWebView(MUSE_VERIFICATION.into());
+      }
+      Some(false) => return ProtocolOutcome::NeedsAuth("Muse 会话未登录".to_string()),
+      None => {}
     }
-    return ProtocolOutcome::NeedsAuth("Muse 会话未登录".to_string());
   }
   ProtocolOutcome::FallbackWebView("Muse 鉴权响应解析失败".to_string())
 }
@@ -900,12 +941,15 @@ pub async fn fetch_gateway_creds(
     let body_text = tok_resp.text().await.unwrap_or_default();
     let trimmed = body_text.trim();
     let low = trimmed.to_ascii_lowercase();
+    if verification_required(&low) {
+      return ProtocolOutcome::FallbackWebView(MUSE_VERIFICATION.into());
+    }
     let looks_like_waf = trimmed.starts_with('<')
       || low.contains("cloudflare")
       || low.contains("captcha")
       || low.contains("access denied");
     if looks_like_waf {
-      return ProtocolOutcome::FallbackWebView("Muse 获取 token 触发站点风控 (HTTP 403)".to_string());
+      return ProtocolOutcome::FallbackWebView(MUSE_TOKEN_BLOCKED.into());
     }
     return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
   }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::MuseSessionIssue;
 
 fn should_accept_muse_media(requested: Option<&str>, previous_count: usize, items: &[GroupMediaAttachment]) -> bool {
   match requested {
@@ -974,13 +975,44 @@ impl SessionManager {
     }
   }
 
+  async fn flag_muse_session(&self, key: &AccountKey, issue: MuseSessionIssue) {
+    if !key.provider_id.is_muse() { return; }
+    let mut locked = self.inner.lock().await;
+    if let Some(acc) = locked.store.accounts.iter_mut()
+      .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+    {
+      acc.toonflow_usage.record_session(Some(issue), now_ms());
+      self.mark_store_dirty();
+    }
+  }
+
+  pub async fn recheck_active_muse(
+    self: &Arc<Self>, app: &AppHandle, uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let key = AccountKey { provider_id: ProviderId::muse(), uuid: uuid.into() };
+    {
+      let locked = self.inner.lock().await;
+      if !locked.active_slot.as_ref().is_some_and(|s| s.committed && s.account_key == key) {
+        return Err("请先打开要复核的 Muse 账号网页".into());
+      }
+    }
+    self.invalidate_windows_protocol_cookie_cache(&key);
+    self.refresh_session_status(app, key, true, true).await
+  }
+
   pub async fn refresh_lightweight_account_status(
     self: &Arc<Self>,
     app: &AppHandle,
     key: AccountKey,
     emit_notice: bool,
   ) -> Result<ManagerSnapshot, String> {
-    let (proxy_url, profile_dir, bound_thread_url, was_authenticated, auth_updated_at_ms) = {
+    self.refresh_session_status(app, key, emit_notice, false).await
+  }
+
+  async fn refresh_session_status(
+    self: &Arc<Self>, app: &AppHandle, key: AccountKey, emit_notice: bool, review: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let (proxy_url, profile_dir, bound_thread_url, was_authenticated, auth_updated_at_ms, checked_at) = {
       let locked = self.inner.lock().await;
       let acc = locked
         .store
@@ -1004,6 +1036,7 @@ impl SessionManager {
         bound_thread_url,
         acc.auth_state == AuthState::Authenticated,
         acc.auth_updated_at_ms,
+        acc.toonflow_usage.session_checked_at_ms,
       )
     };
     let cookie_header = match self.read_protocol_cookie_header_for_key(app, &key).await {
@@ -1129,7 +1162,23 @@ impl SessionManager {
           self.refresh_account_cookie_expiry(app, key.clone(), emit_notice).await;
           let mut locked = self.inner.lock().await;
           locked.account_page_errors.remove(&key);
-          if emit_notice {
+          if review {
+            // A background quota refresh must not dismiss a site challenge.
+            // Do not overwrite a newer failure that arrived during the check.
+            let mut changed = false;
+            let mut ready = false;
+            if let Some(a) = locked.store.accounts.iter_mut()
+              .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+            {
+              if a.auth_state == AuthState::Authenticated && a.toonflow_usage.session_checked_at_ms == checked_at {
+                a.toonflow_usage.record_session(None, now_ms());
+                changed = true;
+              }
+              ready = a.auth_state == AuthState::Authenticated && a.toonflow_usage.session_issue.is_none();
+            }
+            if changed { locked.persist_metadata()?; }
+            locked.notice = Some(if ready { "Muse 登录复核通过" } else { "账号状态已变化，请重新复核" }.into());
+          } else if emit_notice {
             locked.notice = Some("已同步 Muse 轻量协议状态与额度".to_string());
           }
           let snap = Self::snapshot_from_locked(&locked);
@@ -1138,6 +1187,7 @@ impl SessionManager {
           Ok(snap)
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
+          self.flag_muse_session(&key, MuseSessionIssue::NeedsLogin).await;
           self
             .apply_logged_out_state_with_reason(app, key, 0, "muse_refresh_needs_auth")
             .await;
@@ -1151,6 +1201,9 @@ impl SessionManager {
           Ok(snap)
         }
         crate::protocol_client::ProtocolOutcome::FallbackWebView(err) => {
+          if let Some(issue) = crate::protocol_muse::session_issue(&err) {
+            self.flag_muse_session(&key, issue).await;
+          }
           crate::observability::log_account_audit(
             key.provider_id.as_str(),
             &key.uuid,
@@ -2163,6 +2216,11 @@ impl SessionManager {
           .clone();
         if acc.auth_state != AuthState::Authenticated {
           return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
+        }
+        if toonflow && (acc.toonflow_usage.session_issue.is_some()
+          || locked.store.settings.toonflow.excluded.contains(&uuid))
+        {
+          return Err("该 Muse 账号已暂停接单，请检查账号状态".into());
         }
         let proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
         let timezone = acc.timezone.clone().or_else(|| {
@@ -3501,6 +3559,9 @@ impl SessionManager {
             && !crate::protocol_gemini::has_gemini_auth_cookie(&cookie_header))
       };
       if missing_auth {
+        if key.provider_id.is_muse() {
+          mgr.flag_muse_session(&key, MuseSessionIssue::NeedsLogin).await;
+        }
         if let Ok(mut map) = mgr.direct_inflight_cancels.lock() {
           map.remove(&cancel_key);
         }
@@ -4031,6 +4092,7 @@ impl SessionManager {
           });
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
+          mgr.flag_muse_session(&effective_key, MuseSessionIssue::NeedsLogin).await;
           mgr.invalidate_windows_protocol_cookie_cache(&base_account_key(&effective_key));
           if key.provider_id.is_cue() {
             mgr.stop_cue_realtime_listener(&key.uuid);
@@ -4101,6 +4163,9 @@ impl SessionManager {
           }
         }
         crate::protocol_client::ProtocolOutcome::FallbackWebView(msg) => {
+          if let Some(issue) = crate::protocol_muse::session_issue(&msg) {
+            mgr.flag_muse_session(&effective_key, issue).await;
+          }
           mgr
             .update_direct_reply(
               &app_handle,

@@ -1,0 +1,102 @@
+.muse-status-bar {
+  flex: none;
+  margin: 0 10px 6px;
+  padding: 4px 9px;
+  background: var(--primary-soft);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.muse-status-open, .muse-review-end, .muse-status-filters button {
+  border: 0;
+  background: transparent;
+  color: var(--text-sub);
+  cursor: pointer;
+  font: inherit;
+}
+.muse-status-open {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 0;
+  color: var(--primary);
+  font-weight: 600;
+}
+.muse-status-open span { font-size: 11px; color: var(--text-sub); }
+.muse-status-open .needs-review {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: 10px;
+  padding: 1px 6px;
+}
+.muse-review-bar, .muse-status-head, .muse-status-foot, .muse-status-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.muse-review-bar { padding: 4px 0; gap: 4px; }
+.muse-review-bar span {
+  flex: 0 0 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text-sub);
+}
+.muse-review-end { margin-left: auto; padding: 2px 5px; font-size: 16px; }
+.wx-desktop > .inline-modal .modal-card.muse-status-card {
+  width: min(850px, calc(100vw - 48px));
+  height: min(710px, calc(100vh - 64px));
+  padding: 19px;
+  gap: 13px;
+}
+.muse-status-card > :not(.muse-status-list) { flex-shrink: 0; }
+.muse-status-head > div, .muse-status-foot > div { flex: 1 1 190px; }
+.muse-status-head .modal-title { font-size: 17px; margin-bottom: 2px; }
+.muse-status-filters { font-size: 12px; gap: 5px; }
+.muse-status-filters button {
+  padding: 6px 9px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.muse-status-filters b { margin-left: 3px; font-variant-numeric: tabular-nums; }
+.muse-status-filters button:hover, .muse-status-row:hover { background: var(--card-hover); }
+.muse-status-filters button[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
+.muse-status-filters button:focus-visible, .muse-status-open:focus-visible { outline: 2px solid var(--primary); }
+.muse-status-list {
+  flex: 1 1 auto;
+  min-height: 110px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--list-bg);
+}
+.muse-status-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(110px, .8fr) minmax(135px, 1fr) 84px;
+  gap: 12px;
+  padding: 12px 14px;
+  font-size: 12px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  color: var(--text-main);
+}
+.muse-status-row + .muse-status-row { border-top: 1px solid var(--border); }
+.muse-account-title { font-size: 13px; font-weight: 600; }
+.muse-current { color: var(--primary); font-size: 11px; margin-right: 5px; }
+.muse-detail { color: var(--text-sub); margin-top: 4px; font-size: 11px; line-height: 1.45; }
+.muse-indicator { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.muse-indicator::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.muse-status-row:is([data-state="ready"], [data-state="image"]) .muse-indicator::before { background: var(--online); }
+.muse-status-row[data-state="busy"] .muse-indicator::before { background: var(--primary); }
+.muse-status-row[data-state="attention"] .muse-indicator::before { background: var(--danger); }
+.muse-status-row[data-state="cooling"] .muse-indicator::before { background: #da8b15; }
+.muse-row-actions { text-align: right; }
+.muse-status-row[data-state="attention"] button { color: var(--primary); border-color: var(--card-active-border); }
+.muse-empty { text-align: center; padding: 52px 12px; color: var(--text-sub); }
+@media (max-width: 700px) {
+  .muse-status-row { grid-template-columns: minmax(0, 1fr) minmax(96px, .7fr); gap: 6px; }
+  .muse-row-actions { text-align: left; }
+}

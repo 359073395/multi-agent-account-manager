@@ -804,12 +804,29 @@ impl ToonflowSettings {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuseSessionIssue {
+  NeedsLogin,
+  Verification,
+  SiteBlocked,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToonflowUsage {
   pub last_used_ms: u64,
   pub use_count: u64,
   pub timeout_streak: u8,
+  pub session_issue: Option<MuseSessionIssue>,
+  pub session_checked_at_ms: u64,
+}
+
+impl ToonflowUsage {
+  pub fn record_session(&mut self, issue: Option<MuseSessionIssue>, now: u64) {
+    self.session_issue = issue;
+    self.session_checked_at_ms = now.max(self.session_checked_at_ms.saturating_add(1));
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3972,9 +3989,37 @@ fn validate_legacy_counts(raw: &Value, store: &AccountsStoreFile) -> Result<(), 
   Ok(())
 }
 
+// Older builds recorded authentication failures only on the assistant message.
+// Never reinstate an old failure after a newer sign-in or successful review.
+fn restore_muse_session_issues(store: &mut AccountsStoreFile) -> bool {
+  let mut changed = false;
+  for chat in &store.cue_direct_chats {
+    if !chat.provider_id.as_ref().is_some_and(|p| p.is_muse()) { continue; }
+    let Some(msg) = chat.messages.last().filter(|m| m.role == "assistant") else { continue; };
+    let issue = match msg.status {
+      GroupReplyStatus::NeedsAuth => MuseSessionIssue::NeedsLogin,
+      GroupReplyStatus::Error => {
+        let Some(issue) = msg.error.as_deref().and_then(crate::protocol_muse::session_issue) else { continue; };
+        issue
+      }
+      _ => continue,
+    };
+    if let Some(a) = store.accounts.iter_mut().find(|a| a.provider_id.is_muse() && a.uuid == chat.account_uuid) {
+      if a.auth_state == AuthState::Authenticated && a.toonflow_usage.session_checked_at_ms == 0
+        && msg.created_at_ms > a.auth_updated_at_ms
+      {
+        a.toonflow_usage.record_session(Some(issue), msg.created_at_ms);
+        changed = true;
+      }
+    }
+  }
+  changed
+}
+
 pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let (mut storage, mut store, mut startup_notice) = AccountStorage::open(path);
   let mut need_save = crate::self_hosted_sync::migrate_legacy_official_server_urls(&mut store);
+  need_save |= restore_muse_session_issues(&mut store);
   if store.settings.telemetry_consent_version < CURRENT_TELEMETRY_CONSENT_VERSION {
     store.settings.telemetry_consent_version = CURRENT_TELEMETRY_CONSENT_VERSION;
     need_save = true;
@@ -3996,6 +4041,27 @@ mod tests {
     format_cue_role_uuid, migrate_from_value, parse_cue_role_uuid, GroupWorkflowMode, STORE_VERSION,
   };
   use serde_json::json;
+
+  #[test]
+  fn toonflow_old_login_error_does_not_return_after_review_or_sign_in() {
+    let mut store = super::AccountsStoreFile::default();
+    store.accounts.push(serde_json::from_value(json!({
+      "providerId": "muse", "uuid": "a", "alias": "old", "createdAtMs": 1,
+      "authState": "authenticated", "toonflowUsage": { "useCount": 3 }
+    })).unwrap());
+    store.cue_direct_chats.push(serde_json::from_value(json!({
+      "providerId": "muse", "accountUuid": "a",
+      "messages": [{"id": "m", "role": "assistant", "createdAtMs": 10, "status": "needs_auth"}]
+    })).unwrap());
+    store.accounts[0].auth_updated_at_ms = 11;
+    assert!(!super::restore_muse_session_issues(&mut store));
+    store.accounts[0].auth_updated_at_ms = 2;
+    assert!(super::restore_muse_session_issues(&mut store));
+    assert_eq!(store.accounts[0].toonflow_usage.session_issue, Some(super::MuseSessionIssue::NeedsLogin));
+    store.accounts[0].toonflow_usage.record_session(None, 15);
+    assert!(!super::restore_muse_session_issues(&mut store));
+    assert_eq!(store.accounts[0].toonflow_usage.use_count, 3);
+  }
 
   #[test]
   fn migrate_proxy_url_accepts_camel_snake_and_malformed_types() {

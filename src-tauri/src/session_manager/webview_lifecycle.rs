@@ -5933,6 +5933,9 @@ impl SessionManager {
 
     if target.auth_state != AuthState::Authenticated {
       target.auth_state = AuthState::Authenticated;
+      if key.provider_id.is_muse() {
+        target.toonflow_usage.record_session(None, now_ms());
+      }
       if !suppressed_by_recent_sync || target.auth_updated_at_ms == 0 {
         target.auth_updated_at_ms = now_ms();
       }

@@ -522,6 +522,10 @@ export interface AccountRecord {
   quotaPercent: number | null;
   quotaDetail: QuotaDetail | null;
   authState: AuthState;
+  toonflowUsage?: {
+    sessionIssue?: "needs_login" | "verification" | "site_blocked" | null;
+    sessionCheckedAtMs?: number;
+  };
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;
   lightweightChat?: boolean;

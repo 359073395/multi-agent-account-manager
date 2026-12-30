@@ -550,6 +550,19 @@ async fn clear_cue_direct_chat(
 }
 
 #[tauri::command]
+async fn recheck_active_muse(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以复核当前 Muse 登录".into());
+  }
+  mgr.recheck_active_muse(&app, &uuid).await
+}
+
+#[tauri::command]
 async fn set_account_lightweight_chat(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4713,6 +4726,7 @@ pub fn run() {
       send_cue_direct_message,
       clear_cue_direct_chat,
       set_account_lightweight_chat,
+      recheck_active_muse,
       prewarm_account,
       batch_set_lightweight_chat,
       send_direct_message,

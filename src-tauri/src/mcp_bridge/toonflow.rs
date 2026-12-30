@@ -360,6 +360,9 @@ async fn generate(app: &AppHandle, mgr: &Arc<SessionManager>, account: &str,
       if msg.status == GroupReplyStatus::Error && msg.error.as_deref() == Some("Toonflow 任务已停止") {
         return Err(Failure::Stop("已在叠号停止生成"));
       }
+      if msg.status == GroupReplyStatus::Error && msg.error.as_deref().and_then(crate::protocol_muse::session_issue).is_some() {
+        return Err(Failure::Stop("Muse 需要网页确认，已暂停该账号。请在叠号「Muse 账号状态」中处理"));
+      }
       let files = msg.media.iter().filter(|m| m.kind == kind).filter_map(|m| m.local_path.clone()).collect::<Vec<_>>();
       let latest = chat.messages.last().is_some_and(|m| m.id == reply_id);
       // A placeholder URL, failed download or invalid file must not mask a

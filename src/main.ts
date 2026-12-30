@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 import { renderStreamingMarkdownBlocks } from "./features/groupChat/streamMarkdown";
+import { museFilters, museLoginLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow } from "./features/museAccounts";
+import "./features/museAccounts.css";
 import {
   formatIpPurityTierLabel,
   parseProxyGeo,
@@ -636,6 +638,7 @@ type ModalMode =
   | { kind: "none" }
   | ({ kind: "add"; providerId: ProviderId } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
+  | MusePanel
   | {
       kind: "account-groups";
       providerFilter: string;
@@ -4394,6 +4397,7 @@ const MODAL_INNER_SCROLL_SELECTORS = [
   ".pool-account-list",
   ".pool-test-list",
   ".dashboard-body",
+  ".muse-status-list",
   ".note-preview-box",
   ".group-knowledge-body",
   ".settings-tab-body",
@@ -8101,6 +8105,218 @@ function matchesAccountGroupFilter(acc: AccountRecord, filter: string): boolean 
   return g === filter;
 }
 
+let museReviewId = "";
+let museReviewSearch = "";
+let museReviewBusy = false;
+const museRestoreLightweight = new Set<string>();
+
+function renderMuseStatusBar(state: ManagerSnapshot): string {
+  const rows = museRows(state);
+  if (!rows.length) return "";
+  const pending = rows.filter(r => r.category === "attention").length;
+  const current = rows.find(r => r.active);
+  const reviewing = current && current.id === museReviewId;
+  const disabled = museReviewBusy || busy || state.switchingAccount || state.conflicts.length > 0;
+  const next = nextMuseRow(rows, museReviewSearch);
+  return `<div class="muse-status-bar">
+    <button type="button" class="muse-status-open" data-muse-panel title="查看 Muse 登录和 Toonflow 调度状态">
+      Muse 账号状态 <span class="${pending ? "needs-review" : ""}">${pending ? `${pending} 待处理` : `${rows.length} 个`}</span>
+    </button>
+    ${reviewing ? `<div class="muse-review-bar">
+      <span title="${escapeHtml(current.account.alias)}">${escapeHtml(current.account.alias)} · ${current.login}</span>
+      <button type="button" class="mini-btn" data-muse-check="${escapeHtml(current.id)}" ${disabled ? "disabled" : ""}>${museReviewBusy ? "处理中…" : "复核登录"}</button>
+      ${next ? `<button type="button" class="mini-btn" data-muse-next ${disabled ? "disabled" : ""}>下一个</button>` : ""}
+      <button type="button" class="muse-review-end" data-muse-end aria-label="结束处理" title="结束处理">×</button>
+    </div>` : ""}
+  </div>`;
+}
+
+function renderMuseStatusRow(row: MuseRow, disabled: boolean): string {
+  const a = row.account;
+  const info = computeMuseVideoQuotaInfo(a);
+  const title = localizeAccountAlias(a.alias) || "待登录账号";
+  const details = [
+    a.groupName, a.accountEmail !== title ? a.accountEmail : "", `#${row.id.slice(-6)}`,
+  ].filter(Boolean).join(" · ");
+  const hint = [
+    row.category === "attention" ? "" : row.login,
+    row.pageError ? "网页连接异常" : "",
+    row.paused && row.needsLogin ? "不参与待处理队列" : "",
+    row.category === "attention" ? (row.imageOnly ? "仅生图" : "图片和视频") : "",
+    row.cooling && row.category === "cooling" ? "可生图" : "",
+  ].filter(Boolean).join(" · ");
+  const cooldown = info?.cooldownUntilMs
+    ? `${videoCooldownKindLabel(info.cooldownKind)}至 ${formatVideoCooldownUntil(info.cooldownUntilMs)}` : "";
+  const id = escapeHtml(row.id);
+  const blocked = disabled || row.busy ? "disabled" : "";
+  return `<div class="muse-status-row" data-state="${row.category}">
+    <div><div class="muse-account-title">${row.active ? '<span class="muse-current">当前</span>' : ""}${escapeHtml(title)}</div>
+      <div class="muse-detail">${escapeHtml(details)}</div></div>
+    <div><span class="muse-indicator">${row.label}</span>
+      ${hint ? `<div class="muse-detail">${escapeHtml(hint)}</div>` : ""}</div>
+    <div class="muse-quota">${info ? `24h ${info.count24h} 条 · 7 天 ${info.count7d} 条` : "—"}
+      ${cooldown ? `<div class="muse-detail">${escapeHtml(cooldown)}</div>` : ""}</div>
+    <div class="muse-row-actions">
+      <button class="mini-btn" type="button" data-muse-web="${id}" ${blocked}
+        title="打开此账号的 Muse 官方网页${a.lightweightChat ? "，切换到网页模式" : ""}">${row.needsLogin ? "去处理" : "打开网页"}</button>
+    </div>
+  </div>`;
+}
+
+function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
+  const rows = museRows(state, panel.queue);
+  const matching = rows.filter(r => r.searchKey.includes(panel.search.trim().toLowerCase()));
+  const visible = matching.filter(r => panel.filter === "all" || r.category === panel.filter);
+  const q = panel.queue;
+  const status = panel.running === false ? "Toonflow 直连未启动" : q
+    ? `执行中 ${q.running} · 排队 ${q.waiting} · 等待重试 ${q.backoff}` : "暂无队列信息";
+  const disabled = museReviewBusy || busy || Boolean(state.switchingAccount) || state.conflicts.length > 0;
+  const next = nextMuseRow(rows, panel.search) ?? matching.find(r => r.category === "attention" && !r.busy);
+  const filters = (Object.keys(museFilters) as MuseFilter[]).map(key => {
+    const count = key === "all" ? matching.length : matching.filter(r => r.category === key).length;
+    return `<button type="button" data-muse-filter="${key}" aria-pressed="${panel.filter === key}">${museFilters[key]} <b>${count}</b></button>`;
+  }).join("");
+  return `<div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-labelledby="muse-status-title">
+    <div class="modal-card muse-status-card">
+      <div class="muse-status-head"><div>
+        <div class="modal-title" id="muse-status-title">Muse 账号状态</div>
+        <div class="modal-desc">Toonflow · ${status}</div></div>
+        <button class="mini-btn" type="button" data-muse-refresh ${panel.refreshing ? "disabled" : ""}>${panel.refreshing ? "更新中…" : "刷新列表"}</button>
+        <button class="btn primary" type="button" data-muse-next ${disabled || !next ? "disabled" : ""}>处理下一个</button>
+      </div>
+      <input id="muse-status-search" class="modal-input" type="search" aria-label="搜索 Muse 账号" placeholder="搜索账号、邮箱、分组或编号" autocomplete="off" value="${escapeHtml(panel.search)}" />
+      <div class="muse-status-filters">${filters}</div>
+      ${panel.error ? `<div class="modal-desc" role="alert">${escapeHtml(panel.error)}</div>` : ""}
+      <div class="muse-status-list">
+        ${visible.map(r => renderMuseStatusRow(r, disabled)).join("") || `<div class="muse-empty">${panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
+      </div>
+      <div class="muse-status-foot">
+        <div class="modal-desc">按最近记录显示。登录异常会暂停接单；在官方网页处理后点「复核登录」。<br>账号用途可在「设置 → MCP 扩展 → Toonflow」调整。</div>
+        <button id="modal-cancel-btn" class="btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function refreshMusePanel(panel: MusePanel, manual = false): Promise<void> {
+  if (panel.refreshing || modal !== panel) return;
+  if (manual) {
+    panel.refreshing = true;
+    render();
+  }
+  const previous = JSON.stringify([panel.queue, panel.running, panel.error]);
+  try {
+    const [status, latest] = await Promise.all([
+      invoke<LocalMcpStatus>("get_local_mcp_status"),
+      manual ? invoke<ManagerSnapshot>("get_manager_state") : undefined,
+    ]);
+    if (modal !== panel) return;
+    if (latest) acceptSnapshot(latest);
+    panel.queue = status.toonflowQueue;
+    panel.running = status.running;
+    panel.error = "";
+  } catch {
+    panel.error = "暂时无法读取队列，显示最近记录。";
+  } finally {
+    panel.refreshing = false;
+    if (modal === panel && (manual || previous !== JSON.stringify([panel.queue, panel.running, panel.error]))) {
+      render();
+    }
+  }
+}
+
+async function openMuseWeb(row: MuseRow, search: string): Promise<void> {
+  if (museReviewBusy || busy || row.busy || !snapshot || effectiveSwitchingKey(snapshot) || snapshot.conflicts.length) return;
+  museReviewBusy = true;
+  const key = { providerId: "muse", uuid: row.id };
+  try {
+    if (modal.kind === "muse-accounts") await setModal({ kind: "none" });
+    if (row.account.lightweightChat) {
+      if (!await callCommand("set_account_lightweight_chat", { ...key, enabled: false })) return;
+      museRestoreLightweight.add(row.id);
+    }
+    if (!row.active || !row.account.lightweightChat) {
+      if (!await callCommand("switch_account", key, key)) return;
+    }
+    museReviewId = row.id;
+    museReviewSearch = search;
+  } finally {
+    museReviewBusy = false;
+    render();
+  }
+}
+
+async function checkCurrentMuse(id: string): Promise<void> {
+  if (museReviewBusy || busy || !snapshot || effectiveSwitchingKey(snapshot)) return;
+  const row = museRows(snapshot).find(r => r.id === id && r.active);
+  if (!row || row.busy) return;
+  const before = row.account.toonflowUsage?.sessionCheckedAtMs ?? 0;
+  museReviewBusy = true;
+  render();
+  try {
+    if (!await callCommand("recheck_active_muse", { uuid: id })) return;
+    const after = museRows(snapshot).find(r => r.id === id && r.active);
+    if (!after || after.needsLogin || after.busy || (after.account.toonflowUsage?.sessionCheckedAtMs ?? 0) <= before) return;
+    if (museRestoreLightweight.has(id) && await callCommand("set_account_lightweight_chat", {
+      providerId: "muse", uuid: id, enabled: true,
+    })) museRestoreLightweight.delete(id);
+  } finally {
+    museReviewBusy = false;
+    render();
+  }
+}
+
+function bindMusePanel(): void {
+  document.querySelector("[data-muse-panel]")?.addEventListener("click", async () => {
+    if (modal.kind !== "none") return;
+    const panel: MusePanel = { kind: "muse-accounts", search: museReviewSearch, filter: "all" };
+    await setModal(panel);
+    void refreshMusePanel(panel);
+    const timer = window.setInterval(() => {
+      if (modal !== panel) window.clearInterval(timer);
+      else if (!document.hidden) void refreshMusePanel(panel);
+    }, 5000);
+  });
+  document.querySelector("[data-muse-end]")?.addEventListener("click", () => {
+    museReviewId = "";
+    museReviewSearch = "";
+    render();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-check]").forEach(btn => {
+    btn.addEventListener("click", () => void checkCurrentMuse(btn.dataset.museCheck ?? ""));
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-next], [data-muse-web]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (!snapshot) return;
+      const panel = modal.kind === "muse-accounts" ? modal : null;
+      const search = panel?.search ?? museReviewSearch;
+      const rows = museRows(snapshot, panel?.queue);
+      const row = btn.dataset.museWeb
+        ? rows.find(r => r.id === btn.dataset.museWeb)
+        : nextMuseRow(rows, search) ?? rows.find(r => r.active && r.category === "attention"
+          && !r.busy && r.searchKey.includes(search.trim().toLowerCase()));
+      if (row) void openMuseWeb(row, search);
+    });
+  });
+  if (modal.kind !== "muse-accounts") return;
+  const panel = modal;
+  const redisplay = () => {
+    document.querySelector(".muse-status-list")?.scrollTo(0, 0);
+    render();
+  };
+  document.querySelector("#muse-status-search")?.addEventListener("input", ev => {
+    panel.search = (ev.target as HTMLInputElement).value;
+    redisplay();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      panel.filter = btn.dataset.museFilter as MuseFilter;
+      redisplay();
+    });
+  });
+  document.querySelector("[data-muse-refresh]")?.addEventListener("click", () => void refreshMusePanel(panel, true));
+}
+
 function renderAccountGroupFilterBar(
   scopeAccounts: AccountRecord[],
   providerScope: string,
@@ -9121,6 +9337,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
         <button id="desktop-quick-plus-btn" class="wx-plus-btn ${desktopQuickMenuOpen ? "active" : ""}" title="${escapeHtml(plusTitle)}" type="button">${ICON_PLUS}</button>
       </div>
       ${renderDesktopQuickMenu(state)}
+      ${desktopTab === "chats" || desktopTab === "contacts" ? renderMuseStatusBar(state) : ""}
       ${renderConflictsHtml(state)}
       <div class="wx-list-scroll account-list">
         ${bodyHtml}
@@ -14207,7 +14424,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             const info = computeMuseVideoQuotaInfo(a);
             const title = escapeHtml(localizeAccountAlias(a.alias));
             const mode = cfg.excluded.includes(a.uuid) ? "off" : cfg.imageOnly.includes(a.uuid) ? "image" : "all";
-            const status = !info ? "未登录" : [
+            const status = !info ? museLoginLabel(a) : [
+              museLoginLabel(a),
               q?.accounts.includes(a.uuid) ? "执行中" : "",
               `24h ${info.count24h} 条 · 7天 ${info.count7d} 条`,
               info.cooldownUntilMs ? `${videoCooldownKindLabel(info.cooldownKind)}至 ${formatVideoCooldownUntil(info.cooldownUntilMs)}` : "",
@@ -16763,6 +16981,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
     `;
   }
+  if (modal.kind === "muse-accounts") return renderMusePanel(state, modal);
   if (modal.kind === "dashboard") {
     const dModal = modal;
     const enabledProvs = state.providers.filter((p) => p.enabled);
@@ -22228,6 +22447,7 @@ function render(): void {
     "modal-alias-input",
     "modal-group-input",
     "acc-group-mgr-search",
+    "muse-status-search",
     "acc-group-mgr-target",
     "modal-proxy-input",
     "modal-timezone-input",
@@ -24219,6 +24439,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  bindMusePanel();
   document.querySelectorAll<HTMLElement>("[data-open-account-groups]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();

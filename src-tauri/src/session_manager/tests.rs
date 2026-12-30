@@ -3057,6 +3057,7 @@
     acc.toonflow_usage.timeout_streak = 2;
     acc.toonflow_usage.use_count = 4;
     acc.toonflow_usage.last_used_ms = now;
+    acc.toonflow_usage.record_session(Some(crate::storage::MuseSessionIssue::Verification), now);
     acc.video_completed_timestamps_ms = vec![now - 4000];
     acc.video_quota_cooldown_kind = Some("timeout".into());
     acc.video_quota_cooldown_until_ms = Some(now + 7_200_000);

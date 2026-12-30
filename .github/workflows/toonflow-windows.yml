@@ -33,6 +33,7 @@ jobs:
       - run: npm ci
       - run: node scripts/fetch-sing-box.mjs --targets x86_64-pc-windows-msvc
       - run: npm run build
+      - run: node --experimental-strip-types --test toonflow/accounts.test.mjs
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --release --locked toonflow
       - run: npm run tauri -- build --bundles nsis --config src-tauri/tauri.desktop.conf.json --ci
       - uses: actions/upload-artifact@v4
