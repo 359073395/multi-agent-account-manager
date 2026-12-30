@@ -9582,20 +9582,35 @@ fn matching_history_turn<'a>(entries: &[&'a Value], hint: Option<&str>, strict: 
   for (i, entry) in entries.iter().enumerate().rev() {
     if history_entry_role(entry) != "user" { continue; }
     latest.get_or_insert(i);
-    if !strict { break; }
+    if marker.is_empty() { break; }
     let payload = entry.get("payload").unwrap_or(entry);
-    if !marker.is_empty() && ["content", "text", "display_text"].iter().any(|&key| {
+    if ["content", "text", "display_text", "items"].iter().any(|&key| {
       [payload.get(key), entry.get(key)].into_iter().flatten().filter_map(extract_muse_value_text)
-        .any(|s| s.contains(&marker))
+        .any(|s| if strict { s.find("[TF:").is_some_and(|i| s[i..].starts_with(&marker)) }
+          else { s.contains(&marker) || marker.contains(s.trim()) })
     }) {
       matched = Some(i);
       break;
     }
   }
-  let start = if strict { matched? + 1 } else { latest.map_or(0, |i| i + 1) };
+  let selected = if strict { Some(matched?) } else { matched.or(latest) };
+  let start = selected.map_or(0, |i| i + 1);
   Some(entries[start..].iter().copied()
-    .take_while(|e| !strict || history_entry_role(e) != "user")
+    .take_while(|e| history_entry_role(e) != "user")
     .filter(|e| history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation")
+    .filter(|e| {
+      let Some(i) = selected.filter(|_| strict) else { return true; };
+      let user = entries[i];
+      // Late replies from another turn can be interleaved before the next user message.
+      if muse_execution_id(user).zip(muse_execution_id(e)).is_some_and(|(a, b)| a != b)
+        || muse_origin(user).zip(muse_origin(e)).is_some_and(|(a, b)| a != b) {
+        return false;
+      }
+      muse_field(e, "reply_to_message_id").is_none_or(|parent| {
+        muse_user_matches(user, parent)
+          || ["id", "message_id", "node_id", "client_node_id"].iter().all(|key| muse_field(user, key).is_none())
+      })
+    })
     .collect())
 }
 
@@ -9606,14 +9621,23 @@ fn toonflow_history_binds_exact_attempt_and_stops_before_the_next_request() {
   let records = [
     serde_json::json!({"event":"message.user","payload":{"content":[{"type":"text","text":first}]}}),
     serde_json::json!({"role":"assistant","text":"quota exhausted"}),
-    serde_json::json!({"role":"user","content":second}),
+    serde_json::json!({"role":"user","items":[{"type":"text","text":format!("{second} quoted: {first}")}], "message_id":"new"}),
     serde_json::json!({"role":"assistant","text":"video"}),
+    serde_json::json!({"role":"assistant","text":"other video","reply_to_message_id":"old"}),
   ];
   let entries: Vec<_> = records.iter().collect();
   assert_eq!(matching_history_turn(&entries, Some(first), true).unwrap(), vec![&records[1]]);
   assert_eq!(matching_history_turn(&entries, Some(second), true).unwrap(), vec![&records[3]]);
   assert!(matching_history_turn(&entries[2..], Some(first), true).is_none());
   assert!(matching_history_turn(&entries, None, true).is_none());
+  let ordinary = [
+    serde_json::json!({"role":"user","text":"older prompt"}),
+    serde_json::json!({"role":"assistant","text":"older response"}),
+    serde_json::json!({"role":"user","text":"newer prompt"}),
+    serde_json::json!({"role":"assistant","text":"newer response"}),
+  ];
+  let entries: Vec<_> = ordinary.iter().collect();
+  assert_eq!(matching_history_turn(&entries, Some("older prompt"), false).unwrap(), vec![&ordinary[1]]);
 }
 
 pub async fn fetch_latest_muse_history_reply(
@@ -9638,7 +9662,7 @@ pub async fn fetch_latest_muse_history_reply(
   };
 
   let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
-  let hist_path = muse_history_path_with_limit(clean_sid, 20);
+  let hist_path = muse_history_path_with_limit(clean_sid, if strict_turn { 60 } else { 20 });
   let (st, hist_val) = match conn
     .unary_json(SERVICE_DAEMON, "GET", &hist_path, &[], Duration::from_secs(12))
     .await

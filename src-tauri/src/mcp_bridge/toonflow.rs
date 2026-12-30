@@ -16,6 +16,7 @@ use uuid::Uuid;
 const MIB: usize = 1024 * 1024;
 const BODY_LIMIT: usize = 82 * MIB;
 const KEEP_MS: u64 = 86_400_000;
+const MAX_JOBS: usize = 256;
 mod scheduler;
 
 pub(super) fn key(master: &str) -> String {
@@ -152,6 +153,9 @@ impl Job {
       State::Running | State::Backoff => json!({"id":id,"status":"processing","attempts":self.attempts}),
       State::Failed(reason) => json!({"id":id,"status":"failed","error":reason}),
       State::Ready(asset) => {
+        if !asset.path.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() >= 12) {
+          return json!({"id":id,"status":"failed","error":"成片缓存已清理，请在叠号对应会话中找回原文件"});
+        }
         let url = format!("/v1/media/{}", asset.ticket);
         json!({"id":id,"status":"completed","url":url,"mime_type":asset.mime,
                "result":{"url":url},"data":[{"url":url}]})
@@ -191,7 +195,7 @@ impl Adapter {
     if jobs.values().filter(|j| j.active()).map(|j| j.bytes).sum::<usize>() + bytes > 384 * MIB {
       return Err("排队中的参考素材过多，请等待部分任务完成");
     }
-    if jobs.len() >= 256 {
+    if jobs.len() >= MAX_JOBS {
       if let Some(id) = jobs.iter().filter(|(_, j)| !j.active())
         .min_by_key(|(_, j)| j.started).map(|(id,_)| id.clone()) {
         jobs.remove(&id);
@@ -302,7 +306,8 @@ fn failure_for(kind: &str, text: &str) -> Option<Failure> {
   )).unwrap());
   let clean: String = text.chars().take(2000).collect();
   let low = clean.to_ascii_lowercase();
-  if ["违规", "违反政策", "不允许生成", "违反安全", "content policy", "not allowed", "safety policy"]
+  if ["违规", "违反政策", "违反了政策", "违反使用政策", "违反了使用政策", "不允许生成",
+      "违反安全", "违反了安全", "违反内容政策", "违反了内容政策", "content policy", "not allowed", "safety policy"]
     .iter().any(|s| low.contains(*s)) {
     return Some(Failure::Stop("Muse 未接受本次内容，请查看叠号回复并修改提示词"));
   }
@@ -313,8 +318,13 @@ fn failure_for(kind: &str, text: &str) -> Option<Failure> {
       "额度", "积分", "credit", "quota", "上限"].iter().any(|s| low.contains(*s)) {
     return Some(Failure::Busy);
   }
-  if ["等待生成超时", "视频生成超时", "generation timed out", "generation_timeout"].iter().any(|s| low.contains(*s)) {
+  if ["等待生成超时", "视频生成超时", "图片生成超时", "generation timed out", "generation_timeout"].iter().any(|s| low.contains(*s)) {
     return Some(Failure::Timeout);
+  }
+  if ["我不能生成", "我无法生成", "我无法为你生成", "我不能帮你生成", "拒绝生成", "无法满足这个请求",
+      "i can't generate", "i cannot generate", "i can’t generate", "i can't help with that"]
+    .iter().any(|s| low.contains(*s)) {
+    return Some(Failure::Stop("Muse 未接受本次请求，请查看叠号回复"));
   }
   None
 }
@@ -347,10 +357,14 @@ async fn generate(app: &AppHandle, mgr: &Arc<SessionManager>, account: &str,
         .find(|c| c.account_uuid == account && c.provider_id.as_ref() == Some(&provider))
         .ok_or(Failure::Stop("叠号会话已关闭"))?;
       let msg = chat.messages.iter().rev().find(|m| m.id == reply_id).ok_or(Failure::Stop("任务消息已移出当前会话"))?;
+      if msg.status == GroupReplyStatus::Error && msg.error.as_deref() == Some("Toonflow 任务已停止") {
+        return Err(Failure::Stop("已在叠号停止生成"));
+      }
       let files = msg.media.iter().filter(|m| m.kind == kind).filter_map(|m| m.local_path.clone()).collect::<Vec<_>>();
       let latest = chat.messages.last().is_some_and(|m| m.id == reply_id);
-      let failure = if matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error)
-        && !msg.media.iter().any(|m| m.kind == kind) {
+      // A placeholder URL, failed download or invalid file must not mask a
+      // terminal response. A valid file still wins below.
+      let failure = if matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error) {
         msg.error.as_deref().and_then(|s| failure_for(kind, s)).or_else(|| failure_for(kind, &msg.content))
       } else { None };
       (locked.app_data_dir.join("media_cache"), files, msg.status, latest, failure)
@@ -367,7 +381,7 @@ async fn generate(app: &AppHandle, mgr: &Arc<SessionManager>, account: &str,
       GroupReplyStatus::Done if now_epoch_ms().saturating_sub(last_sync) >= 15_000 => {
         // A text receipt or a poster isn't a video. Sync the same reply, never submit twice.
         last_sync = now_epoch_ms();
-        let _ = Box::pin(mgr.sync_muse_turn(app, &provider, account, &reply_id, Some(&prompt), true)).await;
+        let _ = Box::pin(mgr.sync_muse_turn(app, &provider, account, &reply_id, Some(&prompt), Some(kind))).await;
       }
       _ => {}
     }
@@ -408,6 +422,9 @@ mod tests {
     assert_ne!(key("master"), "master");
     assert_ne!(key("master"), key("rotated"));
     std::fs::remove_file(dir.join("sample.mp4")).unwrap();
+    let expired = job.response("test");
+    assert_eq!(expired["status"], "failed");
+    assert!(expired.get("url").is_none());
     std::fs::remove_dir(dir).unwrap();
   }
 }

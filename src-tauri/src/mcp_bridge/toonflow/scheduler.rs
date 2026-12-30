@@ -45,6 +45,24 @@ mod tests {
   }
 
   #[test]
+  fn toonflow_parallel_retries_skip_the_other_attempts_failed_login() {
+    let mut store = pool(&["a", "b", "c"]);
+    let mut jobs = Jobs::from([
+      ("one".into(), Job::new("video", 0, 1)),
+      ("one:backup".into(), Job::new("video", 0, 2)),
+    ]);
+    assert_eq!(reserve(&mut store, &mut jobs, "one", NOW).unwrap().as_deref(), Some("a"));
+    assert_eq!(reserve(&mut store, &mut jobs, "one:backup", NOW).unwrap().as_deref(), Some("b"));
+    exclude_account(&mut jobs, "one", "a");
+    exclude_account(&mut jobs, "one:backup", "b");
+    jobs.get_mut("one").unwrap().state = State::Backoff;
+    jobs.get_mut("one:backup").unwrap().state = State::Queued(3);
+    store.accounts[2].video_completed_timestamps_ms = vec![NOW - 100];
+    assert_eq!(reserve(&mut store, &mut jobs, "one:backup", NOW).unwrap().as_deref(), Some("c"));
+    assert!(jobs["one"].tried.contains("b"));
+  }
+
+  #[test]
   fn toonflow_rotation_uses_24h_and_respects_modes_and_recovery() {
     let mut store = pool(&["busy", "old", "image", "off"]);
     store.settings.toonflow.image_only.push("image".into());
@@ -75,7 +93,21 @@ mod tests {
     assert!(matches!(failure_for("video", "额度恢复后自动生成"), Some(Failure::Limit(_))));
     assert!(matches!(failure_for("video", "video service is overloaded"), Some(Failure::Busy)));
     assert!(matches!(failure_for("video", "违反政策，服务暂不可用"), Some(Failure::Stop(_))));
+    assert!(matches!(failure_for("video", "这个内容违反了使用政策，我不能生成。"), Some(Failure::Stop(_))));
+    assert!(matches!(failure_for("image", "图片生成超时"), Some(Failure::Timeout)));
+    assert!(matches!(failure_for("video", "视频额度已用完，我无法生成。"), Some(Failure::Limit(_))));
+    assert!(failure_for("video", "滚动 24 小时视频额度已恢复，视频已生成，等待附件加载。").is_none());
     assert!(failure_for("video", "正在生成，请等待 5 分钟").is_none());
+  }
+}
+
+// The two branches belong to the same request. A failed login or timeout
+// must not be retried by the other branch after its lease is released.
+fn exclude_account(jobs: &mut Jobs, id: &str, account: &str) {
+  let primary = id.strip_suffix(":backup").unwrap_or(id);
+  let backup = format!("{primary}:backup");
+  for branch in [primary, backup.as_str()] {
+    if let Some(job) = jobs.get_mut(branch) { job.tried.insert(account.to_owned()); }
   }
 }
 
@@ -194,11 +226,13 @@ impl Adapter {
     let backup = if kind == "video" && cfg.hedge && self.overload_until.load(Ordering::Relaxed) > now_epoch_ms() {
       let mut jobs = self.jobs.lock().await;
       let mut locked = mgr.inner.lock().await;
-      jobs.insert(extra_id.clone(), Job::new("video", 0, self.next_seq.fetch_add(1, Ordering::Relaxed)));
-      // Only use spare capacity; do not queue behind or displace another job.
-      let spare = reserve(&mut locked.store, &mut jobs, &extra_id, now_epoch_ms()).ok().flatten();
-      if spare.is_none() { jobs.remove(&extra_id); }
-      spare
+      if jobs.len() >= MAX_JOBS { None } else {
+        jobs.insert(extra_id.clone(), Job::new("video", 0, self.next_seq.fetch_add(1, Ordering::Relaxed)));
+        // Only use spare capacity; do not queue behind or displace another job.
+        let spare = reserve(&mut locked.store, &mut jobs, &extra_id, now_epoch_ms()).ok().flatten();
+        if spare.is_none() { jobs.remove(&extra_id); }
+        spare
+      }
     } else { None };
     let mut first_reply = String::new();
     let Some(second) = backup else {
@@ -268,6 +302,10 @@ impl Adapter {
         }
       };
       let busy = matches!(failure, Failure::Busy);
+      if !busy {
+        let mut jobs = self.jobs.lock().await;
+        exclude_account(&mut jobs, id, &account);
+      }
       match failure {
         Failure::Stop(reason) => return Err(reason.into()),
         Failure::Limit(_) | Failure::ImageLimit => {
@@ -302,7 +340,6 @@ impl Adapter {
       {
         let mut jobs = self.jobs.lock().await;
         let job = jobs.get_mut(id).ok_or("任务已失效")?;
-        if !busy { job.tried.insert(account); }
         job.state = State::Backoff;
       }
       self.wake.notify_waiters();

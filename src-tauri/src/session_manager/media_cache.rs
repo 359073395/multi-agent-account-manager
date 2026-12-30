@@ -411,18 +411,34 @@ impl SessionManager {
   pub(super) async fn process_reply_text_and_media(
     &self,
     raw_text: String,
+    remote_media: Vec<GroupMediaAttachment>,
+    provider_id: &ProviderId,
+    proxy_url: Option<&reqwest::Url>,
+    cookie_header: &str,
+  ) -> (String, Vec<GroupMediaAttachment>) {
+    self.process_direct_reply_media(raw_text, remote_media, provider_id, proxy_url, cookie_header, false).await
+  }
+
+  pub(super) async fn process_direct_reply_media(
+    &self,
+    raw_text: String,
     mut remote_media: Vec<GroupMediaAttachment>,
     provider_id: &ProviderId,
     proxy_url: Option<&reqwest::Url>,
     cookie_header: &str,
+    toonflow: bool,
   ) -> (String, Vec<GroupMediaAttachment>) {
     let app_data_dir = {
       let locked = self.inner.lock().await;
       locked.app_data_dir.clone()
     };
     #[cfg(desktop)]
-    let (clean_text, mut all_media) =
-      Self::extract_and_cache_local_markdown_media(&app_data_dir, &raw_text);
+    let (clean_text, mut all_media) = if toonflow {
+      // Generated text is not permission to import a file from the desktop.
+      (raw_text, Vec::new())
+    } else {
+      Self::extract_and_cache_local_markdown_media(&app_data_dir, &raw_text)
+    };
     #[cfg(not(desktop))]
     let (clean_text, mut all_media) = (raw_text, Vec::<GroupMediaAttachment>::new());
 

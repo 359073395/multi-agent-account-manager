@@ -1,5 +1,27 @@
 use super::*;
 
+fn should_accept_muse_media(requested: Option<&str>, previous_count: usize, items: &[GroupMediaAttachment]) -> bool {
+  match requested {
+    // A single finished movie can replace several previews or an uncached URL.
+    Some(kind) => items.iter().any(|m| m.kind == kind && m.local_path.as_deref().is_some_and(|p| !p.is_empty())),
+    None => !items.is_empty() && items.len() >= previous_count,
+  }
+}
+
+#[test]
+fn toonflow_late_movie_replaces_multiple_previews_but_not_the_reverse() {
+  let movie: GroupMediaAttachment = serde_json::from_value(serde_json::json!({
+    "kind": "video", "url": "", "localPath": "movie.mp4"
+  })).unwrap();
+  let mut poster = movie.clone();
+  poster.kind = "image".into();
+  poster.local_path = Some("poster.png".into());
+  assert!(should_accept_muse_media(Some("video"), 2, std::slice::from_ref(&movie)));
+  assert!(!should_accept_muse_media(Some("video"), 1, &[poster.clone(), poster]));
+  assert!(!should_accept_muse_media(None, 2, std::slice::from_ref(&movie)));
+  assert!(!should_accept_muse_media(Some("video"), 0, &[GroupMediaAttachment {local_path: None, ..movie}]));
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ResolvedBrainTarget {
   Protocol {
@@ -1688,6 +1710,10 @@ impl SessionManager {
           };
           (m, topic_thread_url)
         };
+      // A progress event can still be queued after the user clicked Stop.
+      if msg.status == GroupReplyStatus::Error && msg.error.as_deref() == Some("Toonflow 任务已停止") {
+        return;
+      }
       let text_only = !persist && msg.status == GroupReplyStatus::Streaming && status == msg.status
         && !msg.content.trim().is_empty() && content.as_ref().is_some_and(|text| !text.trim().is_empty())
         && error.is_none() && media.is_none() && pending_approval.is_none()
@@ -1852,7 +1878,7 @@ impl SessionManager {
     assistant_msg_id: &str,
     prompt_hint: Option<&str>,
   ) -> Result<bool, String> {
-    self.sync_muse_turn(app, provider_id, raw_uuid, assistant_msg_id, prompt_hint, false).await
+    self.sync_muse_turn(app, provider_id, raw_uuid, assistant_msg_id, prompt_hint, None).await
   }
 
   pub(crate) async fn sync_muse_turn(
@@ -1862,8 +1888,9 @@ impl SessionManager {
     raw_uuid: &str,
     assistant_msg_id: &str,
     prompt_hint: Option<&str>,
-    toonflow: bool,
+    requested_media: Option<&str>,
   ) -> Result<bool, String> {
+    let toonflow = requested_media.is_some();
     if !provider_id.is_muse() {
       return Ok(false);
     }
@@ -1916,7 +1943,9 @@ impl SessionManager {
     if cookie_header.trim().is_empty() {
       return Err("缺少 Muse 登录 Cookie".to_string());
     }
-    let session_id = bound_thread_url
+    // Scheduled direct turns are sent in the default Muse session. The chat
+    // can still carry an older thread URL from an earlier conversation.
+    let session_id = bound_thread_url.filter(|_| !toonflow)
       .as_deref()
       .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url);
     let hint = prompt_hint.or(inferred_prompt.as_deref());
@@ -1932,15 +1961,16 @@ impl SessionManager {
       return Ok(false);
     };
     let (clean_text, cached_media) = self
-      .process_reply_text_and_media(
+      .process_direct_reply_media(
         reply.text,
         reply.media,
         &key.provider_id,
         proxy_url.as_ref(),
         &cookie_header,
+        toonflow,
       )
       .await;
-    let has_new_media = !cached_media.is_empty() && cached_media.len() >= existing_media_len;
+    let has_new_media = should_accept_muse_media(requested_media, existing_media_len, &cached_media);
     let has_better_text = !clean_text.trim().is_empty()
       && (clean_text.trim().chars().count() > existing_content.trim().chars().count()
         || (toonflow && clean_text != existing_content));
@@ -1953,7 +1983,7 @@ impl SessionManager {
     } else {
       None
     };
-    let next_media = if !cached_media.is_empty() {
+    let next_media = if has_new_media {
       Some(cached_media)
     } else {
       None
@@ -3840,12 +3870,13 @@ impl SessionManager {
       match outcome_opt.unwrap() {
         crate::protocol_client::ProtocolOutcome::Ok(mut reply) => {
           let (clean_text, cached_media) = mgr
-            .process_reply_text_and_media(
+            .process_direct_reply_media(
               std::mem::take(&mut reply.text),
               reply.media,
               &effective_key.provider_id,
               effective_proxy_url.as_ref(),
               &effective_cookie_header,
+              toonflow,
             )
             .await;
           reply.text = if let (Some(from_a), Some(to_a)) = (&switched_from_alias, &switched_to_alias) {
@@ -4118,6 +4149,9 @@ impl SessionManager {
         c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &key.provider_id
           && c.account_uuid == key.uuid
       }) {
+        let scheduled = chat.messages.iter().position(|m| m.id == msg_id)
+          .and_then(|i| i.checked_sub(1)).and_then(|i| chat.messages.get(i))
+          .is_some_and(|prev| key.provider_id.is_muse() && prev.role == "user" && prev.content.starts_with("[TF:"));
         if let Some(msg) = chat.messages.iter_mut().find(|m| m.id == msg_id) {
           if matches!(
             msg.status,
@@ -4128,9 +4162,9 @@ impl SessionManager {
           ) {
             msg.stage_label = None;
             msg.pending_approval = None;
-            if msg.content.trim().is_empty() {
+            if scheduled || msg.content.trim().is_empty() {
               msg.status = GroupReplyStatus::Error;
-              msg.error = Some("已手动停止生成".to_string());
+              msg.error = Some(if scheduled { "Toonflow 任务已停止" } else { "已手动停止生成" }.to_string());
             } else {
               msg.status = GroupReplyStatus::Done;
               msg.error = None;
