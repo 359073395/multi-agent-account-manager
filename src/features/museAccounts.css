@@ -46,15 +46,23 @@
 }
 .muse-review-end { margin-left: auto; padding: 2px 5px; font-size: 16px; }
 .wx-desktop > .inline-modal .modal-card.muse-status-card {
-  width: min(850px, calc(100vw - 48px));
+  width: min(980px, calc(100vw - 48px));
   height: min(710px, calc(100vh - 64px));
   padding: 19px;
-  gap: 13px;
+  gap: 10px;
 }
 .muse-status-card > :not(.muse-status-list) { flex-shrink: 0; }
 .muse-status-head > div, .muse-status-foot > div { flex: 1 1 190px; }
 .muse-status-head .modal-title { font-size: 17px; margin-bottom: 2px; }
-.muse-status-filters { font-size: 12px; gap: 5px; }
+.muse-status-filters { font-size: 12px; gap: 3px; }
+.muse-scan { display: flex; gap: 10px; align-items: center; justify-content: space-between;
+  background: var(--primary-soft); padding: 10px 12px; border-radius: 9px; font-size: 12px; }
+.muse-scan button { flex-shrink: 0; }
+.muse-status-card .muse-warning { color: var(--warn-text); }
+.muse-health button { background: transparent; color: var(--primary); border: none;
+  font-size: 11px; cursor: pointer; padding: 4px 0 0; }
+.muse-history { grid-column: 1/-1; font-variant-numeric: tabular-nums; color: var(--text-sub);
+  line-height: 1.8; padding: 8px 12px; background: var(--primary-soft); border-radius: 7px; }
 .muse-status-filters button {
   padding: 6px 9px;
   border-radius: 7px;
@@ -75,7 +83,7 @@
 }
 .muse-status-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(110px, .8fr) minmax(135px, 1fr) 84px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(98px, .8fr) minmax(115px, 1fr) minmax(156px, 1fr) 84px;
   gap: 12px;
   padding: 12px 14px;
   font-size: 12px;
@@ -96,7 +104,7 @@
 .muse-row-actions { text-align: right; }
 .muse-status-row[data-state="attention"] button { color: var(--primary); border-color: var(--card-active-border); }
 .muse-empty { text-align: center; padding: 52px 12px; color: var(--text-sub); }
-@media (max-width: 700px) {
+@media (max-width: 780px) {
   .muse-status-row { grid-template-columns: minmax(0, 1fr) minmax(96px, .7fr); gap: 6px; }
   .muse-row-actions { text-align: left; }
 }

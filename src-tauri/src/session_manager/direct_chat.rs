@@ -677,7 +677,7 @@ impl SessionManager {
     }
   }
 
-  fn apply_quota_only_locked(
+  pub(super) fn apply_quota_only_locked(
     locked: &mut InnerState,
     key: &AccountKey,
     quota_text_opt: Option<String>,
@@ -864,7 +864,7 @@ impl SessionManager {
         .filter(|a| {
           a.auth_state == AuthState::Authenticated
             && !a.lightweight_chat
-            && (a.provider_id.is_muse()
+            && ((a.provider_id.is_muse() && (!cfg!(desktop) || allow_cold_spawn))
               || a.provider_id.is_hark()
               || a.provider_id.is_xiaodou()
               || a.provider_id.is_dot())

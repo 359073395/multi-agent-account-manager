@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 import { renderStreamingMarkdownBlocks } from "./features/groupChat/streamMarkdown";
-import { museFilters, museLoginLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow } from "./features/museAccounts";
+import { matchesMuseFilter, museCheckLabel, museExpiryCluster, museFilters, museLoginLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow, type MuseScan } from "./features/museAccounts";
 import "./features/museAccounts.css";
 import {
   formatIpPurityTierLabel,
@@ -8114,13 +8114,16 @@ function renderMuseStatusBar(state: ManagerSnapshot): string {
   const rows = museRows(state);
   if (!rows.length) return "";
   const pending = rows.filter(r => r.category === "attention").length;
+  const due = rows.filter(r => r.expiring).length;
+  const unsure = rows.filter(r => r.uncertain).length;
+  const badge = pending ? `${pending} 待处理` : unsure ? `${unsure} 待复查` : due ? `${due} 临近到期` : `${rows.length} 个`;
   const current = rows.find(r => r.active);
   const reviewing = current && current.id === museReviewId;
   const disabled = museReviewBusy || busy || state.switchingAccount || state.conflicts.length > 0;
   const next = nextMuseRow(rows, museReviewSearch);
   return `<div class="muse-status-bar">
     <button type="button" class="muse-status-open" data-muse-panel title="查看 Muse 登录和 Toonflow 调度状态">
-      Muse 账号状态 <span class="${pending ? "needs-review" : ""}">${pending ? `${pending} 待处理` : `${rows.length} 个`}</span>
+      Muse 账号状态 <span class="${pending || due || unsure ? "needs-review" : ""}">${badge}</span>
     </button>
     ${reviewing ? `<div class="muse-review-bar">
       <span title="${escapeHtml(current.account.alias)}">${escapeHtml(current.account.alias)} · ${current.login}</span>
@@ -8131,7 +8134,7 @@ function renderMuseStatusBar(state: ManagerSnapshot): string {
   </div>`;
 }
 
-function renderMuseStatusRow(row: MuseRow, disabled: boolean): string {
+function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean): string {
   const a = row.account;
   const info = computeMuseVideoQuotaInfo(a);
   const title = localizeAccountAlias(a.alias) || "待登录账号";
@@ -8149,6 +8152,11 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean): string {
     ? `${videoCooldownKindLabel(info.cooldownKind)}至 ${formatVideoCooldownUntil(info.cooldownUntilMs)}` : "";
   const id = escapeHtml(row.id);
   const blocked = disabled || row.busy ? "disabled" : "";
+  const expiry = formatCookieExpiry(a);
+  const health = a.toonflowUsage?.museHealth;
+  const changes = health?.changes ?? [];
+  const checked = health?.checkedAtMs ? ` · ${formatLocalDateTime(health.checkedAtMs).slice(5)}` : "";
+  const lastOk = health?.validAtMs ? `上次确认有效：${formatLocalDateTime(health.validAtMs)}` : "";
   return `<div class="muse-status-row" data-state="${row.category}">
     <div><div class="muse-account-title">${row.active ? '<span class="muse-current">当前</span>' : ""}${escapeHtml(title)}</div>
       <div class="muse-detail">${escapeHtml(details)}</div></div>
@@ -8156,24 +8164,39 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean): string {
       ${hint ? `<div class="muse-detail">${escapeHtml(hint)}</div>` : ""}</div>
     <div class="muse-quota">${info ? `24h ${info.count24h} 条 · 7 天 ${info.count7d} 条` : "—"}
       ${cooldown ? `<div class="muse-detail">${escapeHtml(cooldown)}</div>` : ""}</div>
+    <div class="muse-health">
+      <div class="${row.expiring ? "muse-warning" : ""}" title="${escapeHtml(expiry?.tooltip ?? "")}">${row.needsLogin ? "—" : escapeHtml(expiry?.shortText ?? "有效期未知")}</div>
+      ${row.expiry ? `<div class="muse-detail">预计 ${formatLocalDateTime(row.expiry)}</div>` : ""}
+      <div class="muse-detail ${row.uncertain ? "muse-warning" : ""}" title="${lastOk}">${museCheckLabel(a)}${checked}</div>
+      ${changes.length ? `<button type="button" data-muse-history="${id}" aria-expanded="${expanded}">${changes[0].toMs > changes[0].fromMs ? "期限延后" : "期限提前"} · ${changes.length} 条记录 ${expanded ? "▴" : "▾"}</button>` : ""}
+    </div>
     <div class="muse-row-actions">
       <button class="mini-btn" type="button" data-muse-web="${id}" ${blocked}
         title="打开此账号的 Muse 官方网页${a.lightweightChat ? "，切换到网页模式" : ""}">${row.needsLogin ? "去处理" : "打开网页"}</button>
     </div>
+    ${expanded && changes.length ? `<div class="muse-history">${changes.map(c =>
+      `<div>${formatLocalDateTime(c.observedAtMs)} 发现：${formatLocalDateTime(c.fromMs)} → ${formatLocalDateTime(c.toMs)}</div>`).join("")}</div>` : ""}
   </div>`;
 }
 
 function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
   const rows = museRows(state, panel.queue);
   const matching = rows.filter(r => r.searchKey.includes(panel.search.trim().toLowerCase()));
-  const visible = matching.filter(r => panel.filter === "all" || r.category === panel.filter);
+  const visible = matching.filter(r => matchesMuseFilter(r, panel.filter));
+  if (panel.filter === "expiring") visible.sort((a, b) => (a.expiry ?? 0) - (b.expiry ?? 0));
+  const cluster = museExpiryCluster(matching);
+  const scan = panel.scan;
+  const mins = state.settings.silentSyncIntervalMins;
+  const cadence = mins ? `每 ${mins} 分钟巡检` : "仅手动巡检";
+  const progress = scan?.running ? `巡检中 ${scan.checked + scan.skipped}/${scan.total}`
+    : scan?.finishedAtMs ? `${formatLocalDateTime(scan.finishedAtMs).slice(11)} 完成 · 通过 ${scan.checked - scan.uncertain - scan.held} · 待复查 ${scan.uncertain} · 需处理 ${scan.held} · 跳过 ${scan.skipped}` : "本次启动尚未巡检";
   const q = panel.queue;
   const status = panel.running === false ? "Toonflow 直连未启动" : q
     ? `执行中 ${q.running} · 排队 ${q.waiting} · 等待重试 ${q.backoff}` : "暂无队列信息";
   const disabled = museReviewBusy || busy || Boolean(state.switchingAccount) || state.conflicts.length > 0;
   const next = nextMuseRow(rows, panel.search) ?? matching.find(r => r.category === "attention" && !r.busy);
   const filters = (Object.keys(museFilters) as MuseFilter[]).map(key => {
-    const count = key === "all" ? matching.length : matching.filter(r => r.category === key).length;
+    const count = matching.filter(r => matchesMuseFilter(r, key)).length;
     return `<button type="button" data-muse-filter="${key}" aria-pressed="${panel.filter === key}">${museFilters[key]} <b>${count}</b></button>`;
   }).join("");
   return `<div class="${modalOverlayClass()}" role="dialog" aria-modal="true" aria-labelledby="muse-status-title">
@@ -8184,14 +8207,22 @@ function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
         <button class="mini-btn" type="button" data-muse-refresh ${panel.refreshing ? "disabled" : ""}>${panel.refreshing ? "更新中…" : "刷新列表"}</button>
         <button class="btn primary" type="button" data-muse-next ${disabled || !next ? "disabled" : ""}>处理下一个</button>
       </div>
+      <div class="muse-scan">
+        <div><div aria-live="polite"><b>${cadence}</b> · ${progress}</div>
+          ${cluster ? `<div class="muse-detail muse-warning">${cluster.count} 个账号预计集中到期：${formatLocalDateTime(cluster.start)} 至 ${formatLocalDateTime(cluster.end).slice(5)}</div>` : ""}
+          ${state.settings.isolateSameProxyKeepAlive ? `<div class="muse-detail">已开启同代理隔离，仅巡检当前账号。</div>` : ""}
+          ${panel.scanError ? `<div class="muse-detail muse-warning" role="alert">${escapeHtml(panel.scanError)}</div>` : ""}
+        </div>
+        <button class="mini-btn" type="button" data-muse-scan ${disabled || scan?.running || panel.starting ? "disabled" : ""}>${scan?.running || panel.starting ? "巡检中…" : "立即巡检"}</button>
+      </div>
       <input id="muse-status-search" class="modal-input" type="search" aria-label="搜索 Muse 账号" placeholder="搜索账号、邮箱、分组或编号" autocomplete="off" value="${escapeHtml(panel.search)}" />
       <div class="muse-status-filters">${filters}</div>
       ${panel.error ? `<div class="modal-desc" role="alert">${escapeHtml(panel.error)}</div>` : ""}
       <div class="muse-status-list">
-        ${visible.map(r => renderMuseStatusRow(r, disabled)).join("") || `<div class="muse-empty">${panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
+        ${visible.map(r => renderMuseStatusRow(r, disabled, panel.expanded === r.id)).join("") || `<div class="muse-empty">${panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
       </div>
       <div class="muse-status-foot">
-        <div class="modal-desc">按最近记录显示。登录异常会暂停接单；在官方网页处理后点「复核登录」。<br>账号用途可在「设置 → MCP 扩展 → Toonflow」调整。</div>
+        <div class="modal-desc">巡检跳过忙碌、暂停和待处理的账号。有效期为估算，巡检不保证续期。<br>在官网处理后点「复核登录」。巡检间隔可在「设置 → 智能与保活」调整。</div>
         <button id="modal-cancel-btn" class="btn" type="button">关闭</button>
       </div>
     </div>
@@ -8204,14 +8235,17 @@ async function refreshMusePanel(panel: MusePanel, manual = false): Promise<void>
     panel.refreshing = true;
     render();
   }
-  const previous = JSON.stringify([panel.queue, panel.running, panel.error]);
+  const previous = JSON.stringify([panel.queue, panel.running, panel.error, panel.scan]);
+  const priorScan = panel.scan;
   try {
-    const [status, latest] = await Promise.all([
+    const [status, latest, scan] = await Promise.all([
       invoke<LocalMcpStatus>("get_local_mcp_status"),
       manual ? invoke<ManagerSnapshot>("get_manager_state") : undefined,
+      invoke<MuseScan>("muse_health_scan", { start: false }),
     ]);
     if (modal !== panel) return;
     if (latest) acceptSnapshot(latest);
+    if (!panel.starting && panel.scan === priorScan) panel.scan = scan;
     panel.queue = status.toonflowQueue;
     panel.running = status.running;
     panel.error = "";
@@ -8219,7 +8253,7 @@ async function refreshMusePanel(panel: MusePanel, manual = false): Promise<void>
     panel.error = "暂时无法读取队列，显示最近记录。";
   } finally {
     panel.refreshing = false;
-    if (modal === panel && (manual || previous !== JSON.stringify([panel.queue, panel.running, panel.error]))) {
+    if (modal === panel && (manual || previous !== JSON.stringify([panel.queue, panel.running, panel.error, panel.scan]))) {
       render();
     }
   }
@@ -8275,7 +8309,7 @@ function bindMusePanel(): void {
     const timer = window.setInterval(() => {
       if (modal !== panel) window.clearInterval(timer);
       else if (!document.hidden) void refreshMusePanel(panel);
-    }, 5000);
+    }, 2500);
   });
   document.querySelector("[data-muse-end]")?.addEventListener("click", () => {
     museReviewId = "";
@@ -8315,6 +8349,26 @@ function bindMusePanel(): void {
     });
   });
   document.querySelector("[data-muse-refresh]")?.addEventListener("click", () => void refreshMusePanel(panel, true));
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-history]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      panel.expanded = panel.expanded === btn.dataset.museHistory ? undefined : btn.dataset.museHistory;
+      render();
+    });
+  });
+  document.querySelector("[data-muse-scan]")?.addEventListener("click", async () => {
+    if (panel.starting || panel.scan?.running) return;
+    panel.starting = true;
+    panel.scanError = "";
+    render();
+    try {
+      panel.scan = await invoke<MuseScan>("muse_health_scan", { start: true });
+    } catch {
+      panel.scanError = "巡检启动失败，请稍后重试。";
+    } finally {
+      panel.starting = false;
+      if (modal === panel) render();
+    }
+  });
 }
 
 function renderAccountGroupFilterBar(

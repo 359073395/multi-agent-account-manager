@@ -175,6 +175,12 @@ pub(super) struct Adapter {
 }
 
 impl Adapter {
+  pub(super) fn account_busy(&self, uuid: &str) -> bool {
+    // Never wait on the jobs lock while holding the account store.
+    self.jobs.try_lock().map_or(true, |jobs| jobs.values()
+      .any(|j| matches!(j.state, State::Running) && j.account == uuid))
+  }
+
   pub(super) fn stats(&self) -> Option<Value> {
     let jobs = self.jobs.try_lock().ok()?;
     let accounts: Vec<_> = jobs.values().filter(|j| matches!(j.state, State::Running))

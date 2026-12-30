@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { museRows, nextMuseRow } from "../src/features/museAccounts.ts";
+import { matchesMuseFilter, museExpiryCluster, museRows, nextMuseRow } from "../src/features/museAccounts.ts";
+
+test("临期与待复查不改变调度；跨日集中到期排除未登录及已暂停账号", () => {
+  const state = fixture();
+  const now = Date.UTC(2026, 11, 30, 15);
+  const day = 86_400_000;
+  const a = state.accounts;
+  for (const i of [1, 2, 3, 4, 5]) a[i].cookieExpiresAtMs = now + day * 5 + i * 3600000;
+  a[3].authState = "logged_out";
+  a[6].cookieExpiresAtMs = now + 7 * day;
+  a[7].cookieExpiresAtMs = now - 1;
+  a[10].cookieExpiresAtMs = now + 7 * day + 1;
+  a[1].toonflowUsage = { museHealth: {result:"unreachable"} };
+  const rows = museRows(state, undefined, now);
+  assert.deepEqual(museExpiryCluster(rows, now), {
+    count: 3, start: a[1].cookieExpiresAtMs, end: a[5].cookieExpiresAtMs,
+  });
+  assert.equal(rows.filter(r => matchesMuseFilter(r,"expiring")).length, 5);
+  assert.equal(rows.filter(r => matchesMuseFilter(r,"uncertain")).length, 1);
+  assert.equal(rows[1].category, "ready");
+  assert.equal(rows[7].needsLogin, false);
+  assert.equal(rows[6].category, "image");
+  assert.equal(museExpiryCluster(rows.slice(0,2), now), undefined);
+});
 
 function fixture() {
   return {

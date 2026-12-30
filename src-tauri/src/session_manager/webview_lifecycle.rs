@@ -724,6 +724,7 @@ impl SessionManager {
 
     #[cfg(desktop)]
     {
+      self.start_muse_scan(app, force);
       let warm_targets = {
         let mut locked = self.inner.lock().await;
         if force {
@@ -885,7 +886,6 @@ impl SessionManager {
               a.auth_state == AuthState::Authenticated
                 && a.lightweight_chat
                 && (a.provider_id.is_hark()
-                  || a.provider_id.is_muse()
                   || a.provider_id.is_xiaodou()
                   || a.provider_id.is_dot()
                   || a.provider_id.is_gemini())
@@ -5796,6 +5796,15 @@ impl SessionManager {
         && target.cookie_session_only == summary.session_only
       {
         return;
+      }
+      if key.provider_id.is_muse() {
+        if summary == platform::CookieExpirySummary::default() { return; }
+        if target.cookie_session_only == summary.session_only
+          && target.cookie_expires_at_ms.zip(summary.expires_at_ms).is_some_and(|(a,b)| a.abs_diff(b) < 1_000)
+        { return; }
+        target.toonflow_usage.muse_health.observe_expiry(
+          target.cookie_expires_at_ms, summary.expires_at_ms, checked_at,
+        );
       }
       target.cookie_expires_at_ms = summary.expires_at_ms;
       target.cookie_session_only = summary.session_only;

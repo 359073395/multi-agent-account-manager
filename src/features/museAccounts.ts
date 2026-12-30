@@ -3,9 +3,14 @@ import type { AccountRecord, LocalMcpStatus, ManagerSnapshot } from "../types";
 export const museFilters = {
   all: "全部", attention: "待处理", ready: "可接视频", image: "仅生图",
   cooling: "视频冷却", busy: "占用中", paused: "已暂停",
+  expiring: "临近到期", uncertain: "待复查",
 };
 export type MuseFilter = keyof typeof museFilters;
 export type MuseQueue = LocalMcpStatus["toonflowQueue"];
+export type MuseScan = {
+  running: boolean; total: number; checked: number; skipped: number;
+  uncertain: number; held: number; finishedAtMs: number;
+};
 export type MusePanel = {
   kind: "muse-accounts";
   filter: MuseFilter;
@@ -14,7 +19,21 @@ export type MusePanel = {
   running?: boolean;
   refreshing?: boolean;
   error?: string;
+  scan?: MuseScan;
+  starting?: boolean;
+  scanError?: string;
+  expanded?: string;
 };
+
+const day = 86_400_000;
+export function museCheckLabel(account: AccountRecord) {
+  const result = account.toonflowUsage?.museHealth?.result;
+  return result ? ({
+    valid: "巡检通过", unreachable: "连接异常", unreadable: "未读到会话",
+    recheck: "登录待复查", needs_login: "需重新登录", verification: "需人工验证",
+    site_blocked: "站点拦截",
+  })[result] : "尚未巡检";
+}
 
 export function museLoginLabel(account: AccountRecord): string {
   const issue = account.toonflowUsage?.sessionIssue;
@@ -44,16 +63,37 @@ export function museRows(state: ManagerSnapshot, queue?: MuseQueue, now = Date.n
     const login = museLoginLabel(account);
     const needsLogin = account.authState !== "authenticated" || Boolean(account.toonflowUsage?.sessionIssue);
     const pageError = errors.has(id) && !needsLogin;
-    const category: Exclude<MuseFilter, "all"> = paused ? "paused" : needsLogin ? "attention"
+    const result = account.toonflowUsage?.museHealth?.result;
+    const uncertain = !needsLogin && !paused && (result === "recheck" || result === "unreachable" || result === "unreadable");
+    const expiry = !needsLogin && !paused && account.cookieExpiresAtMs || null;
+    const expiring = expiry !== null && expiry <= now + 7 * day;
+    const category: Exclude<MuseFilter, "all" | "expiring" | "uncertain"> = paused ? "paused" : needsLogin ? "attention"
       : busy ? "busy" : cooling ? "cooling" : imageOnly ? "image" : "ready";
     const label = category === "attention" ? login : category === "busy" ? (approving ? "等待授权" : "执行中")
       : museFilters[category];
     const searchKey = [account.alias, account.groupName, account.accountEmail, id].join(" ").toLowerCase();
-    return { account, id, active, paused, imageOnly, busy, cooling, login, needsLogin, pageError, category, label, searchKey };
+    return { account, id, active, paused, imageOnly, busy, cooling, login, needsLogin, pageError, category, label, searchKey,
+      expiry, expiring, uncertain };
   });
 }
 
 export type MuseRow = ReturnType<typeof museRows>[number];
+
+export function matchesMuseFilter(row: MuseRow, key: MuseFilter) {
+  if (key === "expiring" || key === "uncertain") return row[key];
+  return key === "all" || row.category === key;
+}
+
+// Use a rolling day: accounts logged in on opposite sides of midnight are still at risk together.
+export function museExpiryCluster(rows: MuseRow[], now = Date.now()) {
+  const times = rows.flatMap(r => r.expiry && r.expiry > now ? [r.expiry] : []).sort((a, b) => a - b);
+  let best: { start: number; end: number; count: number } | undefined;
+  for (let i = 0, j = 0; i < times.length; i++) {
+    while (j < times.length && times[j] - times[i] <= day) j++;
+    if (j - i > (best?.count ?? 1)) best = { start: times[i], end: times[j - 1], count: j - i };
+  }
+  return best;
+}
 
 export function nextMuseRow(rows: MuseRow[], search = "") {
   const start = rows.findIndex(r => r.active) + 1;

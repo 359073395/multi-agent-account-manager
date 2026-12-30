@@ -550,6 +550,26 @@ async fn clear_cue_direct_chat(
 }
 
 #[tauri::command]
+async fn muse_health_scan(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  start: bool,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" { return Err("仅账号管理页可以巡检 Muse".into()); }
+  #[cfg(desktop)]
+  {
+    if start { mgr.start_muse_scan(&app, true); }
+    Ok(serde_json::json!(mgr.muse_scan_status()))
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, app, start);
+    Err("请在桌面端使用 Muse 巡检".into())
+  }
+}
+
+#[tauri::command]
 async fn recheck_active_muse(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4727,6 +4747,7 @@ pub fn run() {
       clear_cue_direct_chat,
       set_account_lightweight_chat,
       recheck_active_muse,
+      muse_health_scan,
       prewarm_account,
       batch_set_lightweight_chat,
       send_direct_message,

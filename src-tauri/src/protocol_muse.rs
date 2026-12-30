@@ -336,6 +336,14 @@ pub async fn auth_check(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<bool> {
+  check_existing_session(proxy_url, cookie_header, false).await
+}
+
+async fn check_existing_session(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  background: bool,
+) -> ProtocolOutcome<bool> {
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
   }
@@ -372,6 +380,10 @@ pub async fn auth_check(
       || low.contains("attention required");
     if looks_like_waf_html {
       return ProtocolOutcome::FallbackWebView(MUSE_AUTH_BLOCKED.into());
+    }
+    if background {
+      // An intermediary can also return a generic 403. It is not evidence of logout.
+      return ProtocolOutcome::FallbackWebView("Muse 暂时无法确认登录状态".into());
     }
     return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
   }
@@ -709,7 +721,15 @@ pub async fn fetch_account_status(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<MuseAccountStatus> {
-  match auth_check(proxy_url, cookie_header).await {
+  fetch_account_status_inner(proxy_url, cookie_header, false).await
+}
+
+pub(crate) async fn fetch_account_status_inner(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  background: bool,
+) -> ProtocolOutcome<MuseAccountStatus> {
+  match check_existing_session(proxy_url, cookie_header, background).await {
     ProtocolOutcome::NeedsAuth(msg) => return ProtocolOutcome::NeedsAuth(msg),
     ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
     ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}

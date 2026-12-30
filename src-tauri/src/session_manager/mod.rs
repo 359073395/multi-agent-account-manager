@@ -97,6 +97,8 @@ pub(crate) use direct_chat::ResolvedBrainTarget;
 mod group_chat;
 mod group_execution;
 mod media_cache;
+#[cfg(desktop)]
+pub(crate) mod muse_health;
 mod notes_desktop_tools;
 mod webview_lifecycle;
 
@@ -1162,6 +1164,8 @@ pub struct SessionManager {
   view_counter: AtomicU64,
   last_sync_timestamp: AtomicU64,
   quota_refresh_running: AtomicBool,
+  #[cfg(desktop)]
+  muse_scan: std::sync::Mutex<muse_health::ScanStatus>,
   minimize_to_tray: AtomicBool,
   pub(crate) auto_approve: AtomicBool,
   ui_zoom_percent: AtomicU16,
@@ -1348,6 +1352,8 @@ impl SessionManager {
       view_counter: AtomicU64::new(1),
       last_sync_timestamp: AtomicU64::new(0),
       quota_refresh_running: AtomicBool::new(false),
+      #[cfg(desktop)]
+      muse_scan: std::sync::Mutex::new(muse_health::ScanStatus::default()),
       minimize_to_tray: AtomicBool::new(initial_minimize),
       auto_approve: AtomicBool::new(initial_auto_approve),
       ui_zoom_percent: AtomicU16::new(initial_ui_zoom),
@@ -2665,6 +2671,9 @@ impl SessionManager {
       self.clear_account_health_alert(key, "quota_depleted");
     }
 
+    // Desktop Muse batches expiry reminders at the end of each enabled scan.
+    if cfg!(desktop) && key.provider_id.is_muse()
+      && self.inner.lock().await.store.settings.silent_sync_interval_mins > 0 { return; }
     let now = now_ms();
     if let Some(exp) = acc.cookie_expires_at_ms {
       if exp <= now || exp.saturating_sub(now) <= 24 * 3600 * 1000 {

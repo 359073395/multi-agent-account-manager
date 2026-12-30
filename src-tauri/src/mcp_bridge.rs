@@ -2176,6 +2176,10 @@ impl LocalMcpServerRuntime {
     })
   }
 
+  pub(crate) fn muse_account_busy(&self, uuid: &str) -> bool {
+    self.media.account_busy(uuid)
+  }
+
   pub fn status(&self) -> LocalMcpStatus {
     let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
     let port = if cfg.port >= 1024 { cfg.port } else { default_local_mcp_port() };

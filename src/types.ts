@@ -525,6 +525,12 @@ export interface AccountRecord {
   toonflowUsage?: {
     sessionIssue?: "needs_login" | "verification" | "site_blocked" | null;
     sessionCheckedAtMs?: number;
+    museHealth?: {
+      result: "valid" | "unreachable" | "unreadable" | "recheck" | "needs_login" | "verification" | "site_blocked" | null;
+      checkedAtMs: number;
+      validAtMs: number;
+      changes: { observedAtMs: number; fromMs: number; toMs: number }[];
+    };
   };
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;

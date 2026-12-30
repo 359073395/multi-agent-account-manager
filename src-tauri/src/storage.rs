@@ -812,6 +812,47 @@ pub enum MuseSessionIssue {
   SiteBlocked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuseCheck {
+  Valid,
+  Unreachable,
+  Unreadable,
+  Recheck,
+  NeedsLogin,
+  Verification,
+  SiteBlocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseExpiryChange {
+  pub observed_at_ms: u64,
+  pub from_ms: u64,
+  pub to_ms: u64,
+}
+
+// Observations only. Never store headers, server responses or account identifiers here.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MuseHealth {
+  pub checked_at_ms: u64,
+  pub valid_at_ms: u64,
+  pub result: Option<MuseCheck>,
+  pub changes: Vec<MuseExpiryChange>,
+  pub alert_level: u8,
+}
+
+impl MuseHealth {
+  pub fn observe_expiry(&mut self, previous: Option<u64>, next: Option<u64>, now: u64) {
+    let (Some(from_ms), Some(to_ms)) = (previous, next) else { return; };
+    // WebView2 exposes a rounded remaining lifetime. Ignore conversion jitter.
+    if from_ms.abs_diff(to_ms) < 60_000 { return; }
+    self.changes.insert(0, MuseExpiryChange { observed_at_ms: now, from_ms, to_ms });
+    self.changes.truncate(5);
+  }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToonflowUsage {
@@ -820,12 +861,19 @@ pub struct ToonflowUsage {
   pub timeout_streak: u8,
   pub session_issue: Option<MuseSessionIssue>,
   pub session_checked_at_ms: u64,
+  pub muse_health: MuseHealth,
 }
 
 impl ToonflowUsage {
   pub fn record_session(&mut self, issue: Option<MuseSessionIssue>, now: u64) {
     self.session_issue = issue;
     self.session_checked_at_ms = now.max(self.session_checked_at_ms.saturating_add(1));
+    // A new login or an explicit review supersedes any pending background rejection.
+    self.muse_health.result = None;
+    self.muse_health.checked_at_ms = 0;
+    if issue.is_none() {
+      self.muse_health.valid_at_ms = now;
+    }
   }
 }
 
