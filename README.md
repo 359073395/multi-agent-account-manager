@@ -4,7 +4,7 @@
 
 [![Website](https://img.shields.io/badge/Website-diehao.ldjx7.qzz.io-1556e8?style=flat-square)](https://diehao.ldjx7.qzz.io)
 [![Guide](https://img.shields.io/badge/Guide-图文教程-0ea5e9?style=flat-square)](https://diehao.ldjx7.qzz.io/guide)
-[![Release](https://img.shields.io/github/v/release/ldjx7/multi-agent-account-manager?style=flat-square&label=Release)](https://github.com/ldjx7/multi-agent-account-manager/releases)
+[![Toonflow Windows](https://img.shields.io/badge/Toonflow-Windows_x64-1556e8?style=flat-square)](https://github.com/359073395/multi-agent-account-manager/actions/workflows/toonflow-windows.yml)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Android%20%7C%20iOS-2ea44f?style=flat-square)](#下载与安装)
 [![X](https://img.shields.io/badge/X-@ldjx__7-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/ldjx_7)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
@@ -15,9 +15,11 @@
 
 **叠号**是一款基于 Tauri 2 构建的跨平台 AI 多账号工作台（macOS / Windows / Android / iOS）。把多个平台的 AI 账号装进同一个应用，各自独立登录、互不串号，还能拉群协作、独立分 IP、同步到手机。
 
+> **Toonflow 直连版（Windows x64）**：按[安装和额度轮换指南](toonflow/README.md)下载本分支的[Windows 安装包](https://github.com/359073395/multi-agent-account-manager/actions/workflows/toonflow-windows.yml)，配合 [diehao.ts](toonflow/diehao.ts) 使用。下方上游 Releases 的原版不含直连功能。
+
 ## 3 分钟快速开始
 
-1. **装好打开**：从 [Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载对应安装包。macOS 若提示“已损坏”，拖进「应用程序」后执行 `xattr -rd com.apple.quarantine /Applications/叠号.app`；Windows 弹窗点「更多信息 → 仍要运行」。
+1. **装好打开**：使用 Toonflow 请下载[直连版](toonflow/README.md)，其他版本见[上游 Releases](https://github.com/ldjx7/multi-agent-account-manager/releases)。macOS 若提示“已损坏”，拖进「应用程序」后执行 `xattr -rd com.apple.quarantine /Applications/叠号.app`；Windows 弹窗点「更多信息 → 仍要运行」。
 2. **添加第一个号**：左侧选平台 → 点右上角 **「+ 新增」** 登录。若 Google 登录被拦，在 Chrome 登录好后导出 Cookie 粘贴导入即可。
 3. **按需再开进阶**：号多怕串 IP → 用内置 **代理池**；想在手机上用 → **扫码同步**；想让几个 AI 一起干活 → **拉群**。
 
@@ -65,7 +67,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载（覆盖安装保留所有账号）：
+Toonflow 用户请按[直连版安装指南](toonflow/README.md)安装。其他平台的原版可前往 [上游 GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载（覆盖安装保留所有账号）：
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |

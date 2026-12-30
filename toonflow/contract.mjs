@@ -8,6 +8,7 @@ const ticket = "/v1/media/" + "e".repeat(32);
 const apiKey = "tf_" + "b".repeat(64);
 const requests = [];
 let saved, fail = false, disconnected = false, queuePolls = 0;
+let reads = 0, busyOnce = false, loseSubmit = false;
 const realNow = Date.now;
 let simulatedWait = 0;
 const server = createServer(async (req, res) => {
@@ -34,10 +35,16 @@ const server = createServer(async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
     requests.push(JSON.parse(data));
+    if (loseSubmit) return req.socket.destroy();
     return reply({id:taskId, status:"queued"});
   }
   assert.equal(req.url, base + "/" + taskId);
   if (disconnected) return req.socket.destroy();
+  if (busyOnce) {
+    busyOnce=false;
+    res.statusCode=503;
+    return res.end("listener restarting");
+  }
   if (fail) return reply({id:taskId, status:"failed", error:"任务失败"});
   if (queuePolls > 0) {
     queuePolls--;
@@ -49,7 +56,12 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 try {
   const baseUrl = "http://127.0.0.1:" + server.address().port;
-  const ctx = {config:{baseUrl,apiKey}, tool:{fetch}, async saveTaskData(data) {saved=data;}};
+  // Bun may retry a stale keep-alive socket internally. Measure provider GETs
+  // at the fetch boundary, and actual generation POSTs at the server.
+  const ctx = {config:{baseUrl,apiKey}, tool:{fetch:(url,options) => {
+    if (options.method === "GET") reads++;
+    return fetch(url,options);
+  }}, async saveTaskData(data) {saved=data;}};
   const still = {type:"url", url:baseUrl + "/ref"};
   const image = await provider.generateImage.call(ctx,{model:"muse-image",prompt:"水杯",images:[still]});
   assert.equal(image[0].mimeType,"image/png");
@@ -61,7 +73,9 @@ try {
   disconnected=true;
   await assert.rejects(provider.generateVideo.call(ctx,mixed));
   assert.deepEqual(saved,{kind:"video",taskId});
+  assert.equal(reads,4); // image once and three bounded reads of the video
   disconnected=false;
+  busyOnce=true;
   // Simulate waiting half an hour for a replacement account. Polling must
   // not time out, post a duplicate or change the saved task ID.
   Date.now = () => realNow() + simulatedWait;
@@ -69,6 +83,7 @@ try {
   const [video] = await provider.resumeTask.call(ctx,saved);
   Date.now = realNow;
   assert.equal(queuePolls,0);
+  assert.equal(reads,7); // one transient interruption, queued, completed
   assert.equal(video.url,baseUrl+ticket);
   assert.equal(await (await fetch(video.url)).text(),"asset");
   assert.equal(requests[1].video_mode,"extend");
@@ -77,10 +92,25 @@ try {
   assert.equal(requests[1].audios[0],"data:audio/mpeg;base64,QQ==");
   fail=true;
   await assert.rejects(provider.resumeTask.call(ctx,saved),{code:"MEDIA_TASK_FAILED"});
+  assert.equal(reads,8);
+  await assert.rejects(provider.resumeTask.call(ctx,null), /任务编号无效/);
+  assert.equal(requests.length,2);
+  loseSubmit=true;
+  await assert.rejects(provider.generateVideo.call(ctx,{model:"muse-video",prompt:"cup"}));
+  assert.equal(requests.length,3);
+  const controller = new AbortController();
+  let abortReads=0;
+  const interrupted = {...ctx,signal:controller.signal,tool:{fetch:async () => {
+    abortReads++;
+    setTimeout(() => controller.abort(), 5);
+    return Response.json({id:taskId,status:"processing"});
+  }}};
+  await assert.rejects(provider.resumeTask.call(interrupted,saved), {name:"AbortError"});
+  assert.equal(abortReads,1);
   await assert.rejects(provider.generateVideo.call(ctx,{...mixed,images:Array(7).fill(still)}), /6 个/);
   await assert.rejects(provider.resumeTask.call({...ctx,config:{baseUrl:"https://example.org",apiKey}},saved),/本机/);
-  assert.equal(requests.length,2);
-  console.log("PASS: image, mixed references, interrupted poll, 30 min queue, resume without resubmission, download, errors, limits, loopback");
+  assert.equal(requests.length,3);
+  console.log("PASS: image, mixed references, bounded GET retries, 30 min queue, resume without resubmission, download, errors, limits, loopback");
 } finally {
   Date.now = realNow;
   server.closeAllConnections?.();

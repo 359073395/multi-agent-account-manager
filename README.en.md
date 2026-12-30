@@ -4,7 +4,7 @@
 
 [![Website](https://img.shields.io/badge/Website-diehao.ldjx7.qzz.io-1556e8?style=flat-square)](https://diehao.ldjx7.qzz.io)
 [![Guide](https://img.shields.io/badge/Guide-Visual%20Handbook-0ea5e9?style=flat-square)](https://diehao.ldjx7.qzz.io/guide)
-[![Release](https://img.shields.io/github/v/release/ldjx7/multi-agent-account-manager?style=flat-square&label=Release)](https://github.com/ldjx7/multi-agent-account-manager/releases)
+[![Toonflow Windows](https://img.shields.io/badge/Toonflow-Windows_x64-1556e8?style=flat-square)](https://github.com/359073395/multi-agent-account-manager/actions/workflows/toonflow-windows.yml)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Android%20%7C%20iOS-2ea44f?style=flat-square)](#download--installation)
 [![X](https://img.shields.io/badge/X-@ldjx__7-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/ldjx_7)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
@@ -15,9 +15,11 @@
 
 **Diehao** is a cross-platform AI multi-account workbench built with Tauri 2 (macOS / Windows / Android / iOS). Keep multiple accounts strictly isolated in one app, orchestrate group chats, bind per-account IPs, and sync across desktop and mobile.
 
+> **Toonflow for Windows x64**: Follow the [setup and quota guide](toonflow/README.md) to install this branch's [Windows build](https://github.com/359073395/multi-agent-account-manager/actions/workflows/toonflow-windows.yml) and [diehao.ts](toonflow/diehao.ts). Upstream releases below do not include the Toonflow integration.
+
 ## 3-Minute Quick Start
 
-1. **Install & launch**: Download from [Releases](https://github.com/ldjx7/multi-agent-account-manager/releases). On macOS, drag to `/Applications` and run `xattr -rd com.apple.quarantine /Applications/叠号.app` if blocked; on Windows, click **More info → Run anyway**.
+1. **Install & launch**: Use the [Toonflow build](toonflow/README.md) for direct integration or [upstream Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) for other builds. On macOS, drag to `/Applications` and run `xattr -rd com.apple.quarantine /Applications/叠号.app` if blocked; on Windows, click **More info → Run anyway**.
 2. **Add your first account**: Pick a platform on the left → click **+ Add** to sign in. If Google sign-in is blocked, export cookies from Chrome and paste them in.
 3. **Explore as needed**: Use **Proxy Pool** for separate exit IPs, **QR Sync** for mobile, or **Group Chat** to coordinate multiple AIs.
 
@@ -65,7 +67,7 @@
 
 ## Download & Installation
 
-Download from [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) (in-place upgrades keep all accounts):
+For Toonflow, follow the [direct integration guide](toonflow/README.md). For the original builds, download from [upstream GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) (in-place upgrades keep all accounts):
 
 | Platform | File | Notes |
 | --- | --- | --- |
