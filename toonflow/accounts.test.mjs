@@ -28,7 +28,7 @@ test("临期与待复查不改变调度；跨日集中到期排除未登录及�
   a[6].cookieExpiresAtMs = now + 7 * day;
   a[7].cookieExpiresAtMs = now - 1;
   a[10].cookieExpiresAtMs = now + 7 * day + 1;
-  a[1].toonflowUsage = { museHealth: {result:"unreachable"} };
+  a[1].toonflowUsage = { museHealth: {result:"unreadable"} };
   const rows = museRows(state, undefined, now);
   assert.deepEqual(museExpiryCluster(rows, now), {
     count: 3, start: a[1].cookieExpiresAtMs, end: a[5].cookieExpiresAtMs,
@@ -39,6 +39,26 @@ test("临期与待复查不改变调度；跨日集中到期排除未登录及�
   assert.equal(rows[7].needsLogin, false);
   assert.equal(rows[6].category, "image");
   assert.equal(museExpiryCluster(rows.slice(0,2), now), undefined);
+});
+
+test("升级前已知故障立即停单，网络恢复还须确认登录，手动暂停和人工验证优先", () => {
+  const state = fixture();
+  const a = state.accounts;
+  for (const i of [1, 2, 3, 4, 5, 6, 7]) {
+    a[i].toonflowUsage = { museHealth: { result: "proxy_error" } };
+  }
+  a[5].toonflowUsage.sessionIssue = "verification";
+  a[7].toonflowUsage.museHealth = { result: "recheck", networkHold: true };
+  let rows = museRows(state);
+  assert.deepEqual(rows.slice(0, 8).map(r => r.label), [
+    "可接视频", "代理异常", "代理异常", "代理异常", "已暂停", "待人工验证", "代理异常", "等待登录确认",
+  ]);
+  assert.equal(rows.filter(r => matchesMuseFilter(r, "network")).length, 5);
+  assert.equal(rows.filter(r => matchesMuseFilter(r, "uncertain")).length, 0);
+  assert.equal(nextMuseRow(rows).id, "id-5");
+  for (const item of a.slice(1, 8)) item.toonflowUsage.museHealth = { result: "valid", networkHold: false };
+  rows = museRows(state);
+  assert.deepEqual(rows.slice(4, 8).map(r => r.category), ["paused", "attention", "image", "ready"]);
 });
 
 function fixture() {

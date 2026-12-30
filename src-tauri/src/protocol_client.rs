@@ -83,6 +83,15 @@ pub fn build_fresh_http1_protocol_client(
   proxy_url: Option<&url::Url>,
   timeout_secs: u64,
 ) -> Result<reqwest::Client, String> {
+  fresh_http1_protocol_builder(proxy_url, timeout_secs)?
+    .build()
+    .map_err(|e| format!("初始化 HTTP/1.1 协议客户端失败: {e}"))
+}
+
+pub(crate) fn fresh_http1_protocol_builder(
+  proxy_url: Option<&url::Url>,
+  timeout_secs: u64,
+) -> Result<reqwest::ClientBuilder, String> {
   let connect_timeout_secs = timeout_secs.clamp(8, 18);
   let mut builder = crate::platform::new_reqwest_client_builder_with_alpn(true)
     .user_agent(CHROME_UA)
@@ -97,9 +106,7 @@ pub fn build_fresh_http1_protocol_client(
       .map_err(|e| format!("构造协议代理失败: {e}"))?;
     builder = builder.no_proxy().proxy(proxy);
   }
-  builder
-    .build()
-    .map_err(|e| format!("初始化 HTTP/1.1 协议客户端失败: {e}"))
+  Ok(builder)
 }
 
 pub fn is_pre_send_connect_or_tls_chain(chain: &str, is_connect: bool) -> bool {

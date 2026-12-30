@@ -843,11 +843,20 @@ pub struct MuseHealth {
   pub checked_at_ms: u64,
   pub valid_at_ms: u64,
   pub result: Option<MuseCheck>,
+  // A route can be back online before the session has been confirmed.
+  pub network_hold: bool,
   pub changes: Vec<MuseExpiryChange>,
   pub alert_level: u8,
 }
 
 impl MuseHealth {
+  pub fn network_held(&self) -> bool {
+    // Honor the previous version's last failed scan even before the first new scan.
+    self.network_hold || matches!(self.result, Some(
+      MuseCheck::ProxyError | MuseCheck::Unreachable | MuseCheck::Timeout | MuseCheck::ServiceError
+    ))
+  }
+
   pub fn observe_expiry(&mut self, previous: Option<u64>, next: Option<u64>, now: u64) {
     let (Some(from_ms), Some(to_ms)) = (previous, next) else { return; };
     // WebView2 exposes a rounded remaining lifetime. Ignore conversion jitter.
@@ -873,6 +882,8 @@ impl ToonflowUsage {
     self.session_issue = issue;
     self.session_checked_at_ms = now.max(self.session_checked_at_ms.saturating_add(1));
     // A new login or an explicit review supersedes any pending background rejection.
+    // A webview observation alone cannot release a failed network route.
+    self.muse_health.network_hold = self.muse_health.network_held();
     self.muse_health.result = None;
     self.muse_health.checked_at_ms = 0;
     if issue.is_none() {

@@ -100,6 +100,8 @@
 .muse-status-row:is([data-state="ready"], [data-state="image"]) .muse-indicator::before { background: var(--online); }
 .muse-status-row[data-state="busy"] .muse-indicator::before { background: var(--primary); }
 .muse-status-row[data-state="attention"] .muse-indicator::before { background: var(--danger); }
+.muse-status-row[data-state="network"] .muse-indicator { color: var(--warn-text); }
+.muse-status-row[data-state="network"] .muse-indicator::before { background: currentColor; }
 .muse-status-row[data-state="cooling"] .muse-indicator::before { background: #da8b15; }
 .muse-row-actions { text-align: right; }
 .muse-status-row[data-state="attention"] button { color: var(--primary); border-color: var(--card-active-border); }

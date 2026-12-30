@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
-const MUSE_ORIGIN: &str = "https://muse.ai";
+pub(crate) const MUSE_ORIGIN: &str = "https://muse.ai";
 const DEFAULT_MUSE_NOISE_WS: &str = "wss://hatch.metaaivm.com/v1/noise";
 const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 const NOISE_PATTERN: &str = "Noise_XX_25519_AESGCM_SHA256";

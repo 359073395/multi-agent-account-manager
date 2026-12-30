@@ -530,6 +530,7 @@ export interface AccountRecord {
         | "recheck" | "needs_login" | "verification" | "site_blocked" | null;
       checkedAtMs: number;
       validAtMs: number;
+      networkHold?: boolean;
       changes: { observedAtMs: number; fromMs: number; toMs: number }[];
     };
   };

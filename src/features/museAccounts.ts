@@ -1,7 +1,7 @@
 import type { AccountRecord, LocalMcpStatus, ManagerSnapshot } from "../types";
 
 export const museFilters = {
-  all: "全部", attention: "待处理", ready: "可接视频", image: "仅生图",
+  all: "全部", attention: "待处理", network: "网络暂停", ready: "可接视频", image: "仅生图",
   cooling: "视频冷却", busy: "占用中", paused: "已暂停",
   expiring: "临近到期", uncertain: "待复查",
 };
@@ -9,7 +9,7 @@ export type MuseFilter = keyof typeof museFilters;
 export type MuseQueue = LocalMcpStatus["toonflowQueue"];
 export type MuseScan = {
   running: boolean; total: number; checked: number; skipped: number;
-  uncertain: number; held: number; finishedAtMs: number;
+  uncertain: number; network?: number; held: number; finishedAtMs: number;
 };
 export type MusePanel = {
   kind: "muse-accounts";
@@ -30,10 +30,21 @@ export function museCheckLabel(account: AccountRecord) {
   const result = account.toonflowUsage?.museHealth?.result;
   return result ? ({
     valid: "巡检通过", unreachable: "连接异常", unreadable: "未读到会话",
-    timeout: "登录检查超时", proxy_error: "代理连接失败", unexpected: "登录响应无法识别", service_error: "站点响应异常",
+    timeout: "连接或检查超时", proxy_error: "代理连接失败", unexpected: "登录响应无法识别", service_error: "站点响应异常",
     recheck: "登录待复查", needs_login: "需重新登录", verification: "需人工验证",
     site_blocked: "站点拦截",
   })[result] : "尚未巡检";
+}
+
+export function museNetworkLabel(account: AccountRecord): string {
+  const health = account.toonflowUsage?.museHealth;
+  switch (health?.result) {
+    case "proxy_error": return "代理异常";
+    case "timeout": return "连接超时";
+    case "unreachable": return "网络异常";
+    case "service_error": return "站点异常";
+    default: return health?.networkHold ? "等待登录确认" : "";
+  }
 }
 
 export function museLoginLabel(account: AccountRecord): string {
@@ -65,17 +76,18 @@ export function museRows(state: ManagerSnapshot, queue?: MuseQueue, now = Date.n
     const needsLogin = account.authState !== "authenticated" || Boolean(account.toonflowUsage?.sessionIssue);
     const pageError = errors.has(id) && !needsLogin;
     const result = account.toonflowUsage?.museHealth?.result;
-    const uncertain = !needsLogin && !paused && Boolean(result
-      && ["recheck", "unreachable", "unreadable", "timeout", "proxy_error", "unexpected", "service_error"].includes(result));
+    const network = !needsLogin && !paused ? museNetworkLabel(account) : "";
+    const uncertain = !needsLogin && !paused && !network && Boolean(result
+      && ["recheck", "unreadable", "unexpected"].includes(result));
     const expiry = !needsLogin && !paused && account.cookieExpiresAtMs || null;
     const expiring = expiry !== null && expiry <= now + 7 * day;
     const category: Exclude<MuseFilter, "all" | "expiring" | "uncertain"> = paused ? "paused" : needsLogin ? "attention"
-      : busy ? "busy" : cooling ? "cooling" : imageOnly ? "image" : "ready";
+      : busy ? "busy" : network ? "network" : cooling ? "cooling" : imageOnly ? "image" : "ready";
     const label = category === "attention" ? login : category === "busy" ? (approving ? "等待授权" : "执行中")
-      : museFilters[category];
+      : category === "network" ? network : museFilters[category];
     const searchKey = [account.alias, account.groupName, account.accountEmail, id].join(" ").toLowerCase();
     return { account, id, active, paused, imageOnly, busy, cooling, login, needsLogin, pageError, category, label, searchKey,
-      expiry, expiring, uncertain };
+      expiry, expiring, uncertain, network };
   });
 }
 

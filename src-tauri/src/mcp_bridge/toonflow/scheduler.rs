@@ -108,6 +108,28 @@ mod tests {
   }
 
   #[test]
+  fn toonflow_network_holds_skip_legacy_failures_and_recover_without_spending_quota() {
+    use crate::storage::MuseCheck;
+    let mut store = pool(&["broken", "ok", "manual"]);
+    store.settings.toonflow.excluded.push("manual".into());
+    store.accounts[0].toonflow_usage.muse_health.result = Some(MuseCheck::ProxyError);
+    let mut jobs = Jobs::from([
+      ("image".into(), Job::new("image", 0, 1)), ("video".into(), Job::new("video", 0, 2)),
+    ]);
+    assert_eq!(reserve(&mut store, &mut jobs, "image", NOW).unwrap().as_deref(), Some("ok"));
+    assert_eq!(reserve(&mut store, &mut jobs, "video", NOW).unwrap(), None);
+    jobs.remove("image");
+    store.accounts[1].toonflow_usage.muse_health.result = Some(MuseCheck::Timeout);
+    assert!(reserve(&mut store, &mut jobs, "video", NOW).unwrap_err().contains("网络"));
+    assert_eq!(store.accounts[0].toonflow_usage.use_count, 0);
+    assert_eq!(jobs["video"].attempts, 0);
+    assert!(store.accounts[0].video_quota_cooldown_until_ms.is_none());
+    store.accounts[0].toonflow_usage.muse_health.result = Some(MuseCheck::Valid);
+    assert_eq!(reserve(&mut store, &mut jobs, "video", NOW).unwrap().as_deref(), Some("broken"));
+    assert_eq!(store.settings.toonflow.excluded, ["manual"]);
+  }
+
+  #[test]
   fn toonflow_distinguishes_quota_busy_timeout_and_receipts() {
     assert!(matches!(failure_for("video", "已达到每周视频生成数量上限"), Some(Failure::Limit(_))));
     assert!(matches!(failure_for("video", "视频服务过载（503）"), Some(Failure::Busy)));
@@ -155,6 +177,7 @@ fn available(store: &AccountsStoreFile, jobs: &Jobs, job: &Job, now: u64) -> Res
   let mut busy = false;
   let mut logged_in = false;
   let mut enabled = false;
+  let mut network_held = false;
   let best = store.accounts.iter().filter(|a| {
     if !a.provider_id.is_muse() || a.auth_state != AuthState::Authenticated
       || a.toonflow_usage.session_issue.is_some()
@@ -162,6 +185,10 @@ fn available(store: &AccountsStoreFile, jobs: &Jobs, job: &Job, now: u64) -> Res
     logged_in = true;
     if video && cfg.image_only.contains(&a.uuid) { return false; }
     enabled = true;
+    if a.toonflow_usage.muse_health.network_held() {
+      network_held = true;
+      return false;
+    }
     if video {
       if let Some(until) = a.video_quota_cooldown_until_ms.filter(|&t| t > now) {
         earliest = Some(earliest.unwrap_or(until).min(until));
@@ -192,6 +219,9 @@ fn available(store: &AccountsStoreFile, jobs: &Jobs, job: &Job, now: u64) -> Res
   if let Some(until) = earliest {
     let mins = (until - now).div_ceil(60_000);
     return Err(format!("其余可用视频账号都在冷却，最早约 {mins} 分钟后可再试"));
+  }
+  if network_held {
+    return Err("暂无可分配账号，部分账号因网络异常暂停。请在叠号「Muse 账号状态」检查线路并点「立即巡检」".into());
   }
   Err("本次已尝试所有可用账号，请在叠号中检查任务记录".into())
 }

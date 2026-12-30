@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 import { renderStreamingMarkdownBlocks } from "./features/groupChat/streamMarkdown";
-import { matchesMuseFilter, museCheckLabel, museExpiryCluster, museFilters, museLoginLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow, type MuseScan } from "./features/museAccounts";
+import { matchesMuseFilter, museCheckLabel, museExpiryCluster, museFilters, museLoginLabel, museNetworkLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow, type MuseScan } from "./features/museAccounts";
 import "./features/museAccounts.css";
 import {
   formatIpPurityTierLabel,
@@ -8114,16 +8114,18 @@ function renderMuseStatusBar(state: ManagerSnapshot): string {
   const rows = museRows(state);
   if (!rows.length) return "";
   const pending = rows.filter(r => r.category === "attention").length;
+  const network = rows.filter(r => r.category === "network").length;
   const due = rows.filter(r => r.expiring).length;
   const unsure = rows.filter(r => r.uncertain).length;
-  const badge = pending ? `${pending} 待处理` : unsure ? `${unsure} 待复查` : due ? `${due} 临近到期` : `${rows.length} 个`;
+  const badge = pending ? `${pending} 待处理` : network ? `${network} 网络暂停`
+    : unsure ? `${unsure} 待复查` : due ? `${due} 临近到期` : `${rows.length} 个`;
   const current = rows.find(r => r.active);
   const reviewing = current && current.id === museReviewId;
   const disabled = museReviewBusy || busy || state.switchingAccount || state.conflicts.length > 0;
   const next = nextMuseRow(rows, museReviewSearch);
   return `<div class="muse-status-bar">
     <button type="button" class="muse-status-open" data-muse-panel title="查看 Muse 登录和 Toonflow 调度状态">
-      Muse 账号状态 <span class="${pending || due || unsure ? "needs-review" : ""}">${badge}</span>
+      Muse 账号状态 <span class="${pending || network || due || unsure ? "needs-review" : ""}">${badge}</span>
     </button>
     ${reviewing ? `<div class="muse-review-bar">
       <span title="${escapeHtml(current.account.alias)}">${escapeHtml(current.account.alias)} · ${current.login}</span>
@@ -8142,7 +8144,7 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean)
     a.groupName, a.accountEmail !== title ? a.accountEmail : "", `#${row.id.slice(-6)}`,
   ].filter(Boolean).join(" · ");
   const hint = [
-    row.category === "attention" ? "" : row.login,
+    row.network ? "暂停接单 · 等待巡检" : row.category === "attention" ? "" : row.login,
     row.pageError ? "网页连接异常" : "",
     row.paused && row.needsLogin ? "不参与待处理队列" : "",
     row.category === "attention" ? (row.imageOnly ? "仅生图" : "图片和视频") : "",
@@ -8167,7 +8169,7 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean)
     <div class="muse-health">
       <div class="${row.expiring ? "muse-warning" : ""}" title="${escapeHtml(expiry?.tooltip ?? "")}">${row.needsLogin ? "—" : escapeHtml(expiry?.shortText ?? "有效期未知")}</div>
       ${row.expiry ? `<div class="muse-detail">预计 ${formatLocalDateTime(row.expiry)}</div>` : ""}
-      <div class="muse-detail ${row.uncertain ? "muse-warning" : ""}" title="${lastOk}">${museCheckLabel(a)}${checked}</div>
+      <div class="muse-detail ${row.uncertain || row.network ? "muse-warning" : ""}" title="${lastOk}">${museCheckLabel(a)}${checked}</div>
       ${changes.length ? `<button type="button" data-muse-history="${id}" aria-expanded="${expanded}">${changes[0].toMs > changes[0].fromMs ? "期限延后" : "期限提前"} · ${changes.length} 条记录 ${expanded ? "▴" : "▾"}</button>` : ""}
     </div>
     <div class="muse-row-actions">
@@ -8187,9 +8189,10 @@ function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
   const cluster = museExpiryCluster(matching);
   const scan = panel.scan;
   const mins = state.settings.silentSyncIntervalMins;
-  const cadence = mins ? `每 ${mins} 分钟巡检` : "仅手动巡检";
+  const cadence = mins ? `智能网络巡检 · 每 ${mins} 分钟` : "智能网络巡检 · 仅手动";
+  const network = scan?.network ?? 0;
   const progress = scan?.running ? `巡检中 ${scan.checked + scan.skipped}/${scan.total}`
-    : scan?.finishedAtMs ? `${formatLocalDateTime(scan.finishedAtMs).slice(11)} 完成 · 通过 ${scan.checked - scan.uncertain - scan.held} · 待复查 ${scan.uncertain} · 需处理 ${scan.held} · 跳过 ${scan.skipped}` : "本次启动尚未巡检";
+    : scan?.finishedAtMs ? `${formatLocalDateTime(scan.finishedAtMs).slice(11)} 完成 · 通过 ${scan.checked - scan.uncertain - scan.held - network} · 网络暂停 ${network} · 待复查 ${scan.uncertain} · 需处理 ${scan.held} · 跳过 ${scan.skipped}` : "本次启动尚未巡检";
   const q = panel.queue;
   const status = panel.running === false ? "Toonflow 直连未启动" : q
     ? `执行中 ${q.running} · 排队 ${q.waiting} · 等待重试 ${q.backoff}` : "暂无队列信息";
@@ -8222,7 +8225,7 @@ function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
         ${visible.map(r => renderMuseStatusRow(r, disabled, panel.expanded === r.id)).join("") || `<div class="muse-empty">${panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
       </div>
       <div class="muse-status-foot">
-        <div class="modal-desc">巡检跳过忙碌、暂停和待处理的账号。有效期为估算，巡检不保证续期。<br>在官网处理后点「复核登录」。巡检间隔可在「设置 → 智能与保活」调整。</div>
+        <div class="modal-desc">先检查线路，再确认登录。网络暂停的账号通过巡检后自动恢复；手动暂停、忙碌和待处理的账号会跳过。<br>官网验证后点「复核登录」。有效期为估算。间隔在「设置 → 智能与保活」调整。</div>
         <button id="modal-cancel-btn" class="btn" type="button">关闭</button>
       </div>
     </div>
@@ -14486,6 +14489,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             const mode = cfg.excluded.includes(a.uuid) ? "off" : cfg.imageOnly.includes(a.uuid) ? "image" : "all";
             const status = !info ? museLoginLabel(a) : [
               museLoginLabel(a),
+              museNetworkLabel(a) && `网络暂停 · ${museNetworkLabel(a)}`,
               q?.accounts.includes(a.uuid) ? "执行中" : "",
               `24h ${info.count24h} 条 · 7天 ${info.count7d} 条`,
               info.cooldownUntilMs ? `${videoCooldownKindLabel(info.cooldownKind)}至 ${formatVideoCooldownUntil(info.cooldownUntilMs)}` : "",

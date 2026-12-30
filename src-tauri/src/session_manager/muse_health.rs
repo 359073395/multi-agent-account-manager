@@ -13,6 +13,7 @@ pub(crate) struct ScanStatus {
   total: usize,
   checked: usize,
   skipped: usize,
+  network: usize,
   uncertain: usize,
   held: usize,
   finished_at_ms: u64,
@@ -27,6 +28,64 @@ struct Probe {
 impl Probe {
   fn failed(result: MuseCheck) -> Self {
     Self { result, expiry: CookieExpirySummary::default(), quota: None }
+  }
+}
+
+// Only the public origin is probed. No browser cookies, credentials for Muse,
+// redirects, response bodies or third-party IP check services.
+async fn check_route(proxy: Option<&Url>) -> Result<(), MuseCheck> {
+  let connection_error = if proxy.is_some() { MuseCheck::ProxyError } else { MuseCheck::Unreachable };
+  let builder = crate::protocol_client::fresh_http1_protocol_builder(proxy, 8)
+    .map_err(|_| connection_error)?;
+  probe_origin(builder, crate::protocol_muse::MUSE_ORIGIN, connection_error).await
+}
+
+async fn probe_origin(builder: reqwest::ClientBuilder, origin: &str, connection_error: MuseCheck) -> Result<(), MuseCheck> {
+  let client = builder.redirect(reqwest::redirect::Policy::none()).build().map_err(|_| connection_error)?;
+  let response = client.head(origin).send().await
+    .map_err(|err| if err.is_timeout() { MuseCheck::Timeout } else { connection_error })?;
+  match response.status().as_u16() {
+    // Some front ends explicitly decline HEAD despite supporting normal requests.
+    200..=299 | 405 => Ok(()),
+    407 => Err(MuseCheck::ProxyError),
+    _ => Err(MuseCheck::ServiceError),
+  }
+}
+
+// Keep the session reader lazy: an offline route must not even open a profile.
+async fn after_route(
+  route: Result<(), MuseCheck>, session: impl std::future::Future<Output = Option<Probe>>,
+) -> Option<Probe> {
+  match route {
+    Ok(()) => session.await,
+    Err(error) => Some(Probe::failed(error)),
+  }
+}
+
+// In-memory only: do not log or persist proxy configuration with scan results.
+#[derive(PartialEq)]
+struct RouteStamp {
+  pool: Option<String>,
+  node: Option<String>,
+  pool_revision: Option<(u64, Option<u64>)>,
+  proxy: Option<String>,
+  nonce: Option<String>,
+  skip_system: bool,
+  via_relay: bool,
+  relay_url: Option<String>,
+  relay: Option<crate::storage::RelayProxyConfig>,
+}
+
+fn route_stamp(store: &crate::storage::AccountsStoreFile, a: &AccountRecord) -> RouteStamp {
+  let pool_revision = a.proxy_pool_id.as_ref()
+    .and_then(|id| store.proxy_pools.iter().find(|p| &p.id == id))
+    .map(|p| (p.updated_at_ms, p.subscription_updated_at_ms));
+  RouteStamp {
+    pool: a.proxy_pool_id.clone(), node: a.proxy_pool_node_id.clone(), pool_revision,
+    proxy: a.proxy_url.clone(), nonce: a.proxy_session_nonce.clone(),
+    skip_system: a.proxy_skip_system_proxy, via_relay: a.proxy_via_relay,
+    relay_url: a.proxy_relay_url.clone(),
+    relay: a.proxy_via_relay.then(|| store.settings.relay_proxy.clone()),
   }
 }
 
@@ -63,6 +122,7 @@ fn apply_check(a: &mut AccountRecord, before: &Stamp, probe: &Probe, now: u64) -
     return None;
   }
   let health = &mut a.toonflow_usage.muse_health;
+  let was_held = health.network_held();
   if result == MuseCheck::NeedsLogin {
     // A lone rejection can be a stale session read. Require separate rounds.
     if health.result != Some(MuseCheck::Recheck) || now.saturating_sub(health.checked_at_ms) < 60_000 {
@@ -87,6 +147,7 @@ fn apply_check(a: &mut AccountRecord, before: &Stamp, probe: &Probe, now: u64) -
   let health = &mut a.toonflow_usage.muse_health;
   health.result = Some(result);
   health.checked_at_ms = now;
+  health.network_hold = result != MuseCheck::Valid && (was_held || health.network_held());
   Some(result)
 }
 
@@ -112,6 +173,58 @@ mod tests {
     })).unwrap();
     a.auth_state = AuthState::Authenticated;
     a
+  }
+
+  #[tokio::test]
+  async fn toonflow_network_probe_uses_anonymous_head_and_never_follows_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    for (status, want) in [
+      (200, Ok(())), (405, Ok(())), (302, Err(MuseCheck::ServiceError)),
+      (407, Err(MuseCheck::ProxyError)), (429, Err(MuseCheck::ServiceError)),
+      (503, Err(MuseCheck::ServiceError)),
+    ] {
+      let serve = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+          request.push(stream.read_u8().await.unwrap());
+          assert!(request.len() < 8192);
+        }
+        let req = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(req.starts_with("head / http/1.1\r\n"));
+        assert!(!req.contains("cookie:") && !req.contains("authorization:"));
+        stream.write_all(format!("HTTP/1.1 {status} test\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+      };
+      let builder = crate::protocol_client::fresh_http1_protocol_builder(None, 2).unwrap().no_proxy();
+      let (_, result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(serve, probe_origin(builder, &origin, MuseCheck::Unreachable))
+      }).await.unwrap();
+      assert_eq!(result, want);
+    }
+  }
+
+  #[tokio::test]
+  async fn toonflow_network_outage_skips_session_and_recovery_requires_valid_login() {
+    let mut a = logged_in();
+    let s = stamp(&a).unwrap();
+    for error in [MuseCheck::ProxyError, MuseCheck::Timeout, MuseCheck::ServiceError] {
+      let probe = after_route(Err(error), async { panic!("read session on failed route") }).await.unwrap();
+      apply_check(&mut a, &s, &probe, 50);
+      assert!(a.toonflow_usage.muse_health.network_held());
+      assert!(a.toonflow_usage.session_issue.is_none());
+      assert_eq!(a.cookie_expires_at_ms, Some(500_000));
+    }
+    let mut a: AccountRecord = serde_json::from_value(serde_json::to_value(a).unwrap()).unwrap();
+    for r in [MuseCheck::Unreadable, MuseCheck::NeedsLogin, MuseCheck::Valid] {
+      let p = after_route(Ok(()), async { Some(Probe::failed(r)) }).await.unwrap();
+      apply_check(&mut a, &s, &p, 100);
+      assert_eq!(a.toonflow_usage.muse_health.network_held(), r != MuseCheck::Valid);
+      assert!(a.toonflow_usage.session_issue.is_none());
+    }
+    assert_eq!(a.toonflow_usage.use_count, 12);
+    assert_eq!(a.toonflow_usage.timeout_streak, 1);
   }
 
   #[test]
@@ -224,28 +337,39 @@ impl SessionManager {
     locked.store.accounts.iter().position(|a| a.uuid == key.uuid && stamp(a).is_some())
   }
 
-  async fn check_one_muse(&self, app: &AppHandle, key: &AccountKey, manual: bool) -> Option<MuseCheck> {
-    let (before, proxy) = {
+  async fn check_one_muse(&self, app: &AppHandle, key: &AccountKey, manual: bool) -> Option<(MuseCheck, bool)> {
+    let (before, route, proxy) = {
       let locked = self.inner.lock().await;
       let i = self.scan_candidate(&locked, key, manual)?;
       let a = &locked.store.accounts[i];
-      (stamp(a)?, Self::resolve_account_effective_proxy(&locked.store, a))
+      (stamp(a)?, route_stamp(&locked.store, a), Self::resolve_account_effective_proxy(&locked.store, a))
     };
     let probe = match proxy {
-      Ok(url) => self.probe_muse(app, key, url.as_ref()).await,
+      Ok(url) => after_route(check_route(url.as_ref()).await, async {
+        {
+          let locked = self.inner.lock().await;
+          let i = self.scan_candidate(&locked, key, manual)?;
+          let a = &locked.store.accounts[i];
+          if stamp(a)? != before || route_stamp(&locked.store, a) != route { return None; }
+        }
+        Some(self.probe_muse(app, key, url.as_ref()).await)
+      }).await?,
       Err(_) => Probe::failed(MuseCheck::ProxyError),
     };
     let mut locked = self.inner.lock().await;
     let i = self.scan_candidate(&locked, key, manual)?;
+    if route_stamp(&locked.store, &locked.store.accounts[i]) != route { return None; }
+    let was_held = locked.store.accounts[i].toonflow_usage.muse_health.network_held();
     let result = apply_check(&mut locked.store.accounts[i], &before, &probe, now_ms())?;
+    let held = locked.store.accounts[i].toonflow_usage.muse_health.network_held();
     if let Some(q) = probe.quota {
       Self::apply_quota_only_locked(&mut locked, key, q.quota_text, q.quota_percent, q.quota_detail, false);
     }
-    if locked.store.accounts[i].toonflow_usage.session_issue.is_some() {
+    if held != was_held || locked.store.accounts[i].toonflow_usage.session_issue.is_some() {
       locked.persist_or_notify(MessageWrites::Unchanged);
       self.emit_snapshot(app, &Self::snapshot_from_locked(&locked));
     }
-    Some(result)
+    Some((result, held))
   }
 
   async fn run_muse_scan(&self, app: &AppHandle, manual: bool) {
@@ -262,8 +386,9 @@ impl SessionManager {
         if result.is_some() { status.checked += 1; }
         match result {
           None => status.skipped += 1,
-          Some(MuseCheck::Valid) => {}
-          Some(MuseCheck::NeedsLogin | MuseCheck::Verification | MuseCheck::SiteBlocked) => status.held += 1,
+          Some((MuseCheck::Valid, _)) => {}
+          Some((MuseCheck::NeedsLogin | MuseCheck::Verification | MuseCheck::SiteBlocked, _)) => status.held += 1,
+          Some((_, true)) => status.network += 1,
           _ => status.uncertain += 1,
         }
       }

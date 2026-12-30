@@ -736,7 +736,10 @@ impl SessionManager {
           .warm_pool
           .iter()
           .filter(|(k, entry)| {
-            (force || !entry.suspended.load(Ordering::SeqCst))
+            // The dedicated Muse scan checks the route first. Running the webview
+            // verifier as well would issue a second login request on a failed route.
+            !k.provider_id.is_muse()
+              && (force || !entry.suspended.load(Ordering::SeqCst))
               && (force || !isolate_same_proxy || active_key.as_ref() == Some(*k))
           })
           .map(|(k, v)| {
@@ -843,7 +846,7 @@ impl SessionManager {
             .store
             .accounts
             .iter()
-            .filter(|a| a.auth_state == AuthState::Authenticated && !a.provider_id.is_cue())
+            .filter(|a| a.auth_state == AuthState::Authenticated && !a.provider_id.is_cue() && !a.provider_id.is_muse())
             .map(|a| AccountKey {
               provider_id: a.provider_id.clone(),
               uuid: a.uuid.clone(),
