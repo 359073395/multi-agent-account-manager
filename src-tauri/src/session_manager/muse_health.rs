@@ -3,8 +3,8 @@ use super::*;
 use crate::platform::CookieExpirySummary;
 use crate::protocol_client::ProtocolOutcome;
 use crate::protocol_muse::MuseAccountStatus;
-use crate::storage::{MuseCheck, MuseSessionIssue};
-use std::time::Duration;
+use crate::storage::{MuseCheck, MuseRouteCode as RouteCode, MuseRouteReport, MuseSessionIssue};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,22 +33,70 @@ impl Probe {
 
 // Only the public origin is probed. No browser cookies, credentials for Muse,
 // redirects, response bodies or third-party IP check services.
-async fn check_route(proxy: Option<&Url>) -> Result<(), MuseCheck> {
-  let connection_error = if proxy.is_some() { MuseCheck::ProxyError } else { MuseCheck::Unreachable };
-  let builder = crate::protocol_client::fresh_http1_protocol_builder(proxy, 8)
-    .map_err(|_| connection_error)?;
-  probe_origin(builder, crate::protocol_muse::MUSE_ORIGIN, connection_error).await
+fn route_report(code: RouteCode, http_status: Option<u16>, started: Instant) -> MuseRouteReport {
+  MuseRouteReport { code, http_status, elapsed_ms: started.elapsed().as_millis() as u64, checked_at_ms: now_ms() }
 }
 
-async fn probe_origin(builder: reqwest::ClientBuilder, origin: &str, connection_error: MuseCheck) -> Result<(), MuseCheck> {
-  let client = builder.redirect(reqwest::redirect::Policy::none()).build().map_err(|_| connection_error)?;
-  let response = client.head(origin).send().await
-    .map_err(|err| if err.is_timeout() { MuseCheck::Timeout } else { connection_error })?;
-  match response.status().as_u16() {
-    // Some front ends explicitly decline HEAD despite supporting normal requests.
-    200..=299 | 405 => Ok(()),
-    407 => Err(MuseCheck::ProxyError),
-    _ => Err(MuseCheck::ServiceError),
+fn route_outcome(code: RouteCode, proxied: bool) -> Result<(), MuseCheck> {
+  match code {
+    RouteCode::Reachable => Ok(()),
+    RouteCode::Binding | RouteCode::ProxyAuth => Err(MuseCheck::ProxyError),
+    RouteCode::Timeout => Err(MuseCheck::Timeout),
+    RouteCode::Http => Err(MuseCheck::ServiceError),
+    _ => Err(if proxied { MuseCheck::ProxyError } else { MuseCheck::Unreachable }),
+  }
+}
+
+// Only a fixed diagnostic code crosses the IPC boundary. Never return raw errors
+// (they may include a proxy URL, credentials or a subscription).
+fn route_error(err: &(dyn std::error::Error + 'static)) -> RouteCode {
+  use std::io::ErrorKind;
+  let mut cause = Some(err);
+  let mut code = RouteCode::Connect;
+  while let Some(e) = cause {
+    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+      match io.kind() {
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => return RouteCode::Reset,
+        ErrorKind::ConnectionRefused => return RouteCode::Refused,
+        ErrorKind::TimedOut => return RouteCode::Timeout,
+        _ => {}
+      }
+    }
+    let msg = e.to_string().to_ascii_lowercase();
+    if msg.contains("proxy authentication required") { return RouteCode::ProxyAuth; }
+    if msg.contains("connection reset") || msg.contains("os error 10054") { return RouteCode::Reset; }
+    if msg.contains("dns error") || msg.contains("failed to lookup address") { return RouteCode::Dns; }
+    if msg.contains("tls") || msg.contains("certificate") || msg.contains("handshake") { code = RouteCode::Tls; }
+    cause = e.source();
+  }
+  code
+}
+
+async fn check_route(proxy: &Result<Option<Url>, String>) -> MuseRouteReport {
+  let started = Instant::now();
+  let Ok(proxy) = proxy else { return route_report(RouteCode::Binding, None, started); };
+  let Ok(builder) = crate::protocol_client::fresh_http1_protocol_builder(proxy.as_ref(), 8) else {
+    return route_report(RouteCode::Binding, None, started);
+  };
+  probe_origin(builder, crate::protocol_muse::MUSE_ORIGIN, started).await
+}
+
+async fn probe_origin(builder: reqwest::ClientBuilder, origin: &str, started: Instant) -> MuseRouteReport {
+  let Ok(client) = builder.redirect(reqwest::redirect::Policy::none()).build() else {
+    return route_report(RouteCode::Binding, None, started);
+  };
+  match client.head(origin).send().await {
+    Err(e) => route_report(if e.is_timeout() { RouteCode::Timeout } else { route_error(&e) }, None, started),
+    Ok(response) => {
+      let status = response.status().as_u16();
+      let code = match status {
+        // Some front ends explicitly decline HEAD despite supporting normal requests.
+        200..=299 | 405 => RouteCode::Reachable,
+        407 => RouteCode::ProxyAuth,
+        _ => RouteCode::Http,
+      };
+      route_report(code, Some(status), started)
+    }
   }
 }
 
@@ -204,10 +252,26 @@ mod tests {
       };
       let builder = crate::protocol_client::fresh_http1_protocol_builder(None, 2).unwrap().no_proxy();
       let (_, result) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serve, probe_origin(builder, &origin, MuseCheck::Unreachable))
+        tokio::join!(serve, probe_origin(builder, &origin, Instant::now()))
       }).await.unwrap();
-      assert_eq!(result, want);
+      assert_eq!(result.http_status, Some(status));
+      assert_eq!(route_outcome(result.code, false), want);
     }
+  }
+
+  #[tokio::test]
+  async fn toonflow_route_diagnostics_do_not_expose_proxy_secrets_or_fall_back_to_direct() {
+    use std::io::{Error, ErrorKind};
+    let report = check_route(&Err("socks5://user:secret@localhost:1234?token=private".into())).await;
+    assert_eq!(report.code, RouteCode::Binding);
+    assert!(!serde_json::to_string(&report).unwrap().contains("secret"));
+    for (kind, code) in [(ErrorKind::ConnectionReset, RouteCode::Reset),
+                         (ErrorKind::ConnectionRefused, RouteCode::Refused),
+                         (ErrorKind::TimedOut, RouteCode::Timeout)] {
+      assert_eq!(route_error(&Error::from(kind)), code);
+    }
+    assert_eq!(route_outcome(RouteCode::Reset, true), Err(MuseCheck::ProxyError));
+    assert_eq!(route_outcome(RouteCode::Reset, false), Err(MuseCheck::Unreachable));
   }
 
   #[tokio::test]
@@ -362,30 +426,52 @@ impl SessionManager {
     locked.store.accounts.iter().position(|a| a.uuid == key.uuid && stamp(a).is_some())
   }
 
+  // The manual test is intentionally anonymous and observational. An HTTP
+  // success alone must never release a hold or change the session/quota.
+  pub(crate) async fn test_muse_route(&self, uuid: &str) -> Result<MuseRouteReport, String> {
+    let _permit = self.muse_probe_lock.lock().await;
+    let (key, before, proxy) = {
+      let locked = self.inner.lock().await;
+      let a = locked.store.accounts.iter().find(|a| a.provider_id.is_muse() && a.uuid == uuid)
+        .ok_or("missing")?;
+      let key = AccountKey { provider_id: a.provider_id.clone(), uuid: a.uuid.clone() };
+      if self.scan_candidate(&locked, &key, true).is_none() { return Err("skipped".into()); }
+      (key, route_stamp(&locked.store, a), Self::resolve_account_effective_proxy(&locked.store, a))
+    };
+    let result = check_route(&proxy).await;
+    let locked = self.inner.lock().await;
+    let i = self.scan_candidate(&locked, &key, true).ok_or("skipped")?;
+    if route_stamp(&locked.store, &locked.store.accounts[i]) != before {
+      return Err("changed".into());
+    }
+    Ok(result)
+  }
+
   async fn check_one_muse(&self, app: &AppHandle, key: &AccountKey, manual: bool) -> Option<(MuseCheck, bool)> {
+    let _permit = self.muse_probe_lock.lock().await;
     let (before, route, proxy) = {
       let locked = self.inner.lock().await;
       let i = self.scan_candidate(&locked, key, manual)?;
       let a = &locked.store.accounts[i];
       (stamp(a)?, route_stamp(&locked.store, a), Self::resolve_account_effective_proxy(&locked.store, a))
     };
-    let probe = match proxy {
-      Ok(url) => after_route(check_route(url.as_ref()).await, async {
-        {
-          let locked = self.inner.lock().await;
-          let i = self.scan_candidate(&locked, key, manual)?;
-          let a = &locked.store.accounts[i];
-          if stamp(a)? != before || route_stamp(&locked.store, a) != route { return None; }
-        }
-        Some(self.probe_muse(app, key, url.as_ref()).await)
-      }).await?,
-      Err(_) => Probe::failed(MuseCheck::ProxyError),
-    };
+    let report = check_route(&proxy).await;
+    let proxied = matches!(&proxy, Ok(Some(_)));
+    let probe = after_route(route_outcome(report.code, proxied), async {
+      {
+        let locked = self.inner.lock().await;
+        let i = self.scan_candidate(&locked, key, manual)?;
+        let a = &locked.store.accounts[i];
+        if stamp(a)? != before || route_stamp(&locked.store, a) != route { return None; }
+      }
+      Some(self.probe_muse(app, key, proxy.as_ref().ok()?.as_ref()).await)
+    }).await?;
     let mut locked = self.inner.lock().await;
     let i = self.scan_candidate(&locked, key, manual)?;
     if route_stamp(&locked.store, &locked.store.accounts[i]) != route { return None; }
     let was_held = locked.store.accounts[i].toonflow_usage.muse_health.network_held();
     let result = apply_check(&mut locked.store.accounts[i], &before, &probe, now_ms())?;
+    locked.store.accounts[i].toonflow_usage.muse_health.route = Some(report);
     let held = locked.store.accounts[i].toonflow_usage.muse_health.network_held();
     if let Some(q) = probe.quota {
       Self::apply_quota_only_locked(&mut locked, key, q.quota_text, q.quota_percent, q.quota_detail, false);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-muse-route"
+description = "Enables the test_muse_route command without any pre-configured scope."
+commands.allow = ["test_muse_route"]
+
+[[permission]]
+identifier = "deny-test-muse-route"
+description = "Denies the test_muse_route command without any pre-configured scope."
+commands.deny = ["test_muse_route"]

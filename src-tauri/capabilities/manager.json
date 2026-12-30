@@ -51,6 +51,7 @@
     "allow-clear-cue-direct-chat",
     "allow-set-account-lightweight-chat",
     "allow-muse-health-scan",
+    "allow-test-muse-route",
     "allow-recheck-active-muse",
     "allow-prewarm-account",
     "allow-batch-set-lightweight-chat",

@@ -501,6 +501,13 @@ export interface CueAgentProfile {
   rolePrompt?: string | null;
 }
 
+export interface MuseRouteReport {
+  code: "reachable" | "binding" | "timeout" | "refused" | "reset" | "dns" | "tls" | "proxy_auth" | "connect" | "http";
+  httpStatus: number | null;
+  elapsedMs: number;
+  checkedAtMs: number;
+}
+
 export interface AccountRecord {
   providerId: ProviderId;
   uuid: string;
@@ -531,6 +538,7 @@ export interface AccountRecord {
       checkedAtMs: number;
       validAtMs: number;
       networkHold?: boolean;
+      route?: MuseRouteReport | null;
       changes: { observedAtMs: number; fromMs: number; toMs: number }[];
     };
   };

@@ -1166,6 +1166,8 @@ pub struct SessionManager {
   quota_refresh_running: AtomicBool,
   #[cfg(desktop)]
   muse_scan: std::sync::Mutex<muse_health::ScanStatus>,
+  #[cfg(desktop)]
+  muse_probe_lock: tokio::sync::Mutex<()>,
   minimize_to_tray: AtomicBool,
   pub(crate) auto_approve: AtomicBool,
   ui_zoom_percent: AtomicU16,
@@ -1354,6 +1356,8 @@ impl SessionManager {
       quota_refresh_running: AtomicBool::new(false),
       #[cfg(desktop)]
       muse_scan: std::sync::Mutex::new(muse_health::ScanStatus::default()),
+      #[cfg(desktop)]
+      muse_probe_lock: tokio::sync::Mutex::new(()),
       minimize_to_tray: AtomicBool::new(initial_minimize),
       auto_approve: AtomicBool::new(initial_auto_approve),
       ui_zoom_percent: AtomicU16::new(initial_ui_zoom),

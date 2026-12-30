@@ -550,6 +550,22 @@ async fn clear_cue_direct_chat(
 }
 
 #[tauri::command]
+async fn test_muse_route(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+) -> Result<crate::storage::MuseRouteReport, String> {
+  if webview.label() != "manager" { return Err("denied".into()); }
+  #[cfg(desktop)]
+  { mgr.test_muse_route(&uuid).await }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, uuid);
+    Err("desktop_only".into())
+  }
+}
+
+#[tauri::command]
 async fn muse_health_scan(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4747,6 +4763,7 @@ pub fn run() {
       clear_cue_direct_chat,
       set_account_lightweight_chat,
       recheck_active_muse,
+      test_muse_route,
       muse_health_scan,
       prewarm_account,
       batch_set_lightweight_chat,

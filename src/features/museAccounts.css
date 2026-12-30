@@ -58,6 +58,29 @@
 .muse-scan { display: flex; gap: 10px; align-items: center; justify-content: space-between;
   background: var(--primary-soft); padding: 10px 12px; border-radius: 9px; font-size: 12px; }
 .muse-scan button { flex-shrink: 0; }
+.muse-test-bar, .muse-route {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.muse-test-bar { padding: 0 10px; }
+.muse-test-bar > div, .muse-route > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.muse-test-bar .mini-btn, .muse-route .mini-btn { white-space: nowrap; flex: none; }
+.muse-route { grid-column: 1/-1; padding-top: 7px; border-top: 1px dashed var(--border); }
+.muse-route strong { font-weight: 550; }
+.muse-route .muse-detail, .muse-test-bar .muse-detail { margin-top: 2px; font-variant-numeric: tabular-nums; }
+.muse-route-pool {
+  background: none;
+  border: 0;
+  padding: 4px;
+  color: var(--primary);
+  cursor: pointer;
+  font-size: 12px;
+}
+.muse-route-pool:hover { text-decoration: underline; }
+.muse-status-card .mini-btn:disabled { opacity: .55; cursor: default; }
 .muse-status-card .muse-warning { color: var(--warn-text); }
 .muse-health button { background: transparent; color: var(--primary); border: none;
   font-size: 11px; cursor: pointer; padding: 4px 0 0; }
@@ -107,6 +130,16 @@
 .muse-status-row[data-state="attention"] button { color: var(--primary); border-color: var(--card-active-border); }
 .muse-empty { text-align: center; padding: 52px 12px; color: var(--text-sub); }
 @media (max-width: 780px) {
+  .wx-desktop > .inline-modal .modal-card.muse-status-card { padding: 12px; gap: 7px; }
+  .muse-status-filters { flex-wrap: nowrap; overflow-x: auto; }
+  .muse-route { flex-wrap: wrap; gap: 5px; }
+  .muse-route > div { flex-basis: 100%; }
+  .muse-route-pool { margin-right: auto; }
   .muse-status-row { grid-template-columns: minmax(0, 1fr) minmax(96px, .7fr); gap: 6px; }
   .muse-row-actions { text-align: left; }
+}
+@media (max-height: 650px) {
+  .wx-desktop > .inline-modal .modal-card.muse-status-card { height: calc(100vh - 24px); overflow-y: auto; }
+  .muse-status-list { min-height: 178px; }
+  .muse-status-foot .modal-desc { display: none; }
 }

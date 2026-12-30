@@ -836,6 +836,21 @@ pub struct MuseExpiryChange {
   pub to_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuseRouteCode {
+  Reachable, Binding, Timeout, Refused, Reset, Dns, Tls, ProxyAuth, Connect, Http,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseRouteReport {
+  pub code: MuseRouteCode,
+  pub http_status: Option<u16>,
+  pub elapsed_ms: u64,
+  pub checked_at_ms: u64,
+}
+
 // Observations only. Never store headers, server responses or account identifiers here.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -845,6 +860,8 @@ pub struct MuseHealth {
   pub result: Option<MuseCheck>,
   // A route can be back online before the session has been confirmed.
   pub network_hold: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub route: Option<MuseRouteReport>,
   pub changes: Vec<MuseExpiryChange>,
   pub alert_level: u8,
 }
@@ -885,6 +902,7 @@ impl ToonflowUsage {
     // A webview observation alone cannot release a failed network route.
     self.muse_health.network_hold = self.muse_health.network_held();
     self.muse_health.result = None;
+    self.muse_health.route = None;
     self.muse_health.checked_at_ms = 0;
     if issue.is_none() {
       self.muse_health.valid_at_ms = now;

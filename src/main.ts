@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 import { renderStreamingMarkdownBlocks } from "./features/groupChat/streamMarkdown";
-import { matchesMuseFilter, museCheckLabel, museExpiryCluster, museFilters, museLoginLabel, museNetworkLabel, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow, type MuseScan } from "./features/museAccounts";
+import { matchesMuseFilter, museCheckLabel, museExpiryCluster, museFilters, museLoginLabel, museNetworkLabel, musePoolWarning, museRouteView, museRows, nextMuseRow, type MuseFilter, type MusePanel, type MuseRow, type MuseScan } from "./features/museAccounts";
+import type { MuseRouteReport } from "./types";
 import "./features/museAccounts.css";
 import {
   formatIpPurityTierLabel,
@@ -8136,7 +8137,8 @@ function renderMuseStatusBar(state: ManagerSnapshot): string {
   </div>`;
 }
 
-function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean): string {
+function renderMuseStatusRow(row: MuseRow, disabled: boolean, panel: MusePanel): string {
+  const expanded = panel.expanded === row.id;
   const a = row.account;
   const info = computeMuseVideoQuotaInfo(a);
   const title = localizeAccountAlias(a.alias) || "待登录账号";
@@ -8159,6 +8161,11 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean)
   const changes = health?.changes ?? [];
   const checked = health?.checkedAtMs ? ` · ${formatLocalDateTime(health.checkedAtMs).slice(5)}` : "";
   const lastOk = health?.validAtMs ? `上次确认有效：${formatLocalDateTime(health.validAtMs)}` : "";
+  const route = museRouteView(row, panel);
+  const testing = panel.batch?.active === row.id;
+  const routeDetail = testing ? "正在测试到 Muse 的连接…" : route.text;
+  const routeTime = !testing && route.time && routeDetail
+    ? `${route.manual ? "手测" : "巡检"} ${formatLocalDateTime(route.time).slice(5)} · ` : "";
   return `<div class="muse-status-row" data-state="${row.category}">
     <div><div class="muse-account-title">${row.active ? '<span class="muse-current">当前</span>' : ""}${escapeHtml(title)}</div>
       <div class="muse-detail">${escapeHtml(details)}</div></div>
@@ -8175,6 +8182,15 @@ function renderMuseStatusRow(row: MuseRow, disabled: boolean, expanded: boolean)
     <div class="muse-row-actions">
       <button class="mini-btn" type="button" data-muse-web="${id}" ${blocked}
         title="打开此账号的 Muse 官方网页${a.lightweightChat ? "，切换到网页模式" : ""}">${row.needsLogin ? "去处理" : "打开网页"}</button>
+    </div>
+    <div class="muse-route">
+      <div><strong>线路：${escapeHtml(row.binding)}</strong>
+        ${routeDetail ? `<div class="muse-detail ${route.warn && !testing ? "muse-warning" : ""}">${escapeHtml(routeTime + routeDetail)}</div>` : ""}
+        ${row.isolated && row.network ? `<div class="muse-detail">同代理隔离已开启，只能测试当前账号。</div>` : ""}
+      </div>
+      ${row.poolId ? `<button type="button" class="muse-route-pool" data-muse-pool="${id}">查看代理池</button>` : ""}
+      <button type="button" class="mini-btn" data-muse-test="${id}" ${disabled || !row.canTest || panel.batch?.active ? "disabled" : ""}
+        title="仅测试此账号当前线路，不读取登录资料">${testing ? "测试中…" : "测试线路"}</button>
     </div>
     ${expanded && changes.length ? `<div class="muse-history">${changes.map(c =>
       `<div>${formatLocalDateTime(c.observedAtMs)} 发现：${formatLocalDateTime(c.fromMs)} → ${formatLocalDateTime(c.toMs)}</div>`).join("")}</div>` : ""}
@@ -8197,6 +8213,12 @@ function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
   const status = panel.running === false ? "Toonflow 直连未启动" : q
     ? `执行中 ${q.running} · 排队 ${q.waiting} · 等待重试 ${q.backoff}` : "暂无队列信息";
   const disabled = museReviewBusy || busy || Boolean(state.switchingAccount) || state.conflicts.length > 0;
+  const networkRows = matching.filter(r => r.category === "network");
+  const testable = networkRows.filter(r => r.canTest).length;
+  const warning = musePoolWarning(networkRows, panel);
+  const batch = panel.batch;
+  const done = batch ? batch.passed + batch.failed + batch.skipped : 0;
+  const testSummary = batch ? `${batch.active ? (batch.stop ? "正在停止" : "线路测试中") : done < batch.total ? "已停止" : "测试完成"} ${done}/${batch.total} · 可达 ${batch.passed} · 异常 ${batch.failed} · 跳过 ${batch.skipped}` : "";
   const next = nextMuseRow(rows, panel.search) ?? matching.find(r => r.category === "attention" && !r.busy);
   const filters = (Object.keys(museFilters) as MuseFilter[]).map(key => {
     const count = matching.filter(r => matchesMuseFilter(r, key)).length;
@@ -8216,13 +8238,22 @@ function renderMusePanel(state: ManagerSnapshot, panel: MusePanel): string {
           ${state.settings.isolateSameProxyKeepAlive ? `<div class="muse-detail">已开启同代理隔离，仅巡检当前账号。</div>` : ""}
           ${panel.scanError ? `<div class="muse-detail muse-warning" role="alert">${escapeHtml(panel.scanError)}</div>` : ""}
         </div>
-        <button class="mini-btn" type="button" data-muse-scan ${disabled || scan?.running || panel.starting ? "disabled" : ""}>${scan?.running || panel.starting ? "巡检中…" : "立即巡检"}</button>
+        <button class="mini-btn" type="button" data-muse-scan ${disabled || scan?.running || panel.starting || batch?.active ? "disabled" : ""}>${scan?.running || panel.starting ? "巡检中…" : "立即巡检"}</button>
       </div>
-      <input id="muse-status-search" class="modal-input" type="search" aria-label="搜索 Muse 账号" placeholder="搜索账号、邮箱、分组或编号" autocomplete="off" value="${escapeHtml(panel.search)}" />
+      <input id="muse-status-search" class="modal-input" type="search" aria-label="搜索 Muse 账号或线路" placeholder="搜索账号、邮箱、分组、代理池或节点" autocomplete="off" value="${escapeHtml(panel.search)}" />
       <div class="muse-status-filters">${filters}</div>
+      ${panel.filter === "network" || (panel.filter === "all" && networkRows.length) || batch ? `<div class="muse-test-bar">
+        <div aria-live="polite">
+          ${testSummary ? `<div><b>${testSummary}</b></div>` : ""}
+          ${warning && ["network","all"].includes(panel.filter) ? `<div class="muse-warning">${warning}</div>` : ""}
+          <div class="muse-detail">仅测试到 Muse 首页的连接，不读取登录资料。线路恢复后点「立即巡检」确认登录。</div>
+        </div>
+        ${batch?.active ? `<button type="button" class="mini-btn" data-muse-stop ${batch.stop ? "disabled" : ""}>${batch.stop ? "正在停止…" : "停止测试"}</button>`
+          : ["network","all"].includes(panel.filter) ? `<button type="button" class="mini-btn" data-muse-test-held ${disabled || !testable ? "disabled" : ""}>测试异常线路 (${testable})</button>` : ""}
+      </div>` : ""}
       ${panel.error ? `<div class="modal-desc" role="alert">${escapeHtml(panel.error)}</div>` : ""}
       <div class="muse-status-list">
-        ${visible.map(r => renderMuseStatusRow(r, disabled, panel.expanded === r.id)).join("") || `<div class="muse-empty">${panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
+        ${visible.map(r => renderMuseStatusRow(r, disabled, panel)).join("") || `<div class="muse-empty">${panel.filter === "network" && !panel.search ? "当前没有网络暂停的账号" : panel.filter === "attention" && !panel.search ? "没有需要登录或验证的账号" : "没有匹配的账号"}</div>`}
       </div>
       <div class="muse-status-foot">
         <div class="modal-desc">先检查线路，再确认登录。网络暂停的账号通过巡检后自动恢复；手动暂停、忙碌和待处理的账号会跳过。<br>官网验证后点「复核登录」。有效期为估算。间隔在「设置 → 智能与保活」调整。</div>
@@ -8309,6 +8340,44 @@ async function checkCurrentMuse(id: string): Promise<void> {
   }
 }
 
+async function testMuseRoutes(panel: MusePanel, id?: string) {
+  if (!snapshot || modal !== panel || panel.batch?.active) return;
+  const search = panel.search.trim().toLowerCase();
+  const targets = museRows(snapshot, panel.queue).filter(r => r.canTest && (id
+    ? r.id === id : r.category === "network" && r.searchKey.includes(search)));
+  if (!targets.length) return;
+  const batch: NonNullable<MusePanel["batch"]> = { active: "", total: targets.length, passed: 0, failed: 0, skipped: 0 };
+  panel.batch = batch;
+  panel.tests ??= new Map();
+  try {
+    for (const row of targets) {
+      if (modal !== panel || batch.stop || !snapshot) break;
+      const current = museRows(snapshot, panel.queue).find(r => r.id === row.id);
+      if (!current?.canTest || current.binding !== row.binding || (!id && current.category !== "network")) {
+        batch.skipped++;
+        continue;
+      }
+      batch.active = row.id;
+      render();
+      try {
+        const report = await invoke<MuseRouteReport>("test_muse_route", { uuid: row.id });
+        if (modal !== panel) break;
+        panel.tests.set(row.id, { label: row.binding, report, time: report.checkedAtMs });
+        if (report.code === "reachable") batch.passed++;
+        else batch.failed++;
+      } catch (e) {
+        const error = e === "changed" || e === "missing" ? "绑定已变化，请刷新后重新测试"
+          : e === "skipped" ? "已跳过，请检查账号占用、隔离或暂停状态" : "测试未完成，请稍后再试";
+        panel.tests.set(row.id, { label: row.binding, error, time: Date.now() });
+        batch.skipped++;
+      }
+    }
+  } finally {
+    batch.active = "";
+    if (modal === panel) render();
+  }
+}
+
 function bindMusePanel(): void {
   document.querySelector("[data-muse-panel]")?.addEventListener("click", async () => {
     if (modal.kind !== "none") return;
@@ -8343,6 +8412,13 @@ function bindMusePanel(): void {
   });
   if (modal.kind !== "muse-accounts") return;
   const panel = modal;
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-test]").forEach(btn => {
+    btn.addEventListener("click", () => void testMuseRoutes(panel, btn.dataset.museTest));
+  });
+  document.querySelector("[data-muse-test-held]")?.addEventListener("click", () => void testMuseRoutes(panel));
+  document.querySelector("[data-muse-stop]")?.addEventListener("click", () => {
+    if (panel.batch?.active) { panel.batch.stop = true; render(); }
+  });
   const redisplay = () => {
     document.querySelector(".muse-status-list")?.scrollTo(0, 0);
     render();
@@ -29898,6 +29974,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#proxy-pool-btn")?.addEventListener("click", () => {
     void openProxyPoolModal();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-muse-pool]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const poolId = state.accounts.find(a => a.providerId === "muse" && a.uuid === btn.dataset.musePool)?.proxyPoolId;
+      if (poolId && state.proxyPools?.some(p => p.id === poolId)) void openProxyPoolModal({ poolId });
+    });
   });
   document.querySelector("#settings-open-proxy-pool-btn")?.addEventListener("click", () => {
     void openProxyPoolModal();
